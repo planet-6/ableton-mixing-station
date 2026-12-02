@@ -160,6 +160,13 @@ const tracks: T[] = [
   { id: 'T6', kind: 'audio', name: 'Gtr', color: '#7ed36b', parent: null, vol: vol(0.75), pan: pan(), sends: [sendP(0.1)], devices: [autoPan(), decap(), echoBoy(), alterBoy(), plug('InTrigger Stereo', 'InTrigger Stereo', []), plug('Harmony Engine', 'Harmony Engine', [])], mute: false, solo: false, arm: false },
   { id: 'T7', kind: 'audio', name: 'Vox Bus', color: '#c46be0', parent: null, vol: vol(0.8), pan: pan(), sends: [sendP(0.4)], devices: [anina(), proDS(), spaceRider(), multiband(), rack()], mute: false, solo: false, arm: false },
   { id: 'T8', kind: 'audio', name: 'Mix Bus', color: '#9aa4b1', parent: null, vol: vol(0.85), pan: pan(), sends: [], devices: [u1176(), imager(), freeClip(), proL(), plug('Youlean Loudness Meter 2', 'Youlean Loudness Meter 2', [])], mute: false, solo: false, arm: false },
+  // plain tracks so the mixer looks like a real set
+  { id: 'T9', kind: 'audio', name: 'Hats', color: '#ffd23f', parent: null, vol: vol(0.68), pan: pan(), sends: [sendP(0.15)], devices: [eq8('Hats EQ')], mute: false, solo: false, arm: false },
+  { id: 'T10', kind: 'audio', name: 'OH', color: '#e8c547', parent: null, vol: vol(0.72), pan: pan(), sends: [sendP(0.25)], devices: [eq8('OH EQ'), compressor('OH Comp')], mute: false, solo: false, arm: false },
+  { id: 'T11', kind: 'audio', name: 'Bass', color: '#ff8a3d', parent: null, vol: vol(0.79), pan: pan(), sends: [], devices: [eq8('Bass EQ'), compressor('Bass Comp'), utility()], mute: false, solo: false, arm: false },
+  { id: 'T12', kind: 'audio', name: 'Keys', color: '#4fb0a5', parent: null, vol: vol(0.7), pan: pan(), sends: [sendP(0.35)], devices: [eq8('Keys EQ')], mute: false, solo: false, arm: false },
+  { id: 'T13', kind: 'audio', name: 'Pad', color: '#6c8cff', parent: null, vol: vol(0.62), pan: pan(), sends: [sendP(0.55)], devices: [eq8('Pad EQ'), utility()], mute: false, solo: false, arm: false },
+  { id: 'T14', kind: 'audio', name: 'BV', color: '#8f7ae5', parent: null, vol: vol(0.66), pan: pan(), sends: [sendP(0.6)], devices: [eq8('BV EQ'), compressor('BV Comp')], mute: false, solo: false, arm: false },
   { id: 'T3', kind: 'return', name: 'A-Reverb', color: '#3fc5c5', parent: null, vol: vol(), pan: pan(), sends: [], devices: [atlas(), reverbLive()], mute: false, solo: false, arm: null },
   { id: 'T4', kind: 'master', name: 'Main', color: '#bfbfbf', parent: null, vol: vol(), pan: pan(), sends: [], devices: [], arm: null },
 ];
@@ -195,7 +202,7 @@ function sendPages(): void {
 function sync(): void {
   emit('song', { full: true, ...song });
   for (const t of tracks) emit('track', trackJson(t));
-  emit('layout', { tracks: ['T1', 'T2', 'T5', 'T6', 'T7', 'T8'], returns: ['T3'], master: 'T4', returnNames: ['A-Reverb'] });
+  emit('layout', { tracks: ['T1', 'T5', 'T9', 'T10', 'T11', 'T6', 'T12', 'T13', 'T2', 'T14', 'T7', 'T8'], returns: ['T3'], master: 'T4', returnNames: ['A-Reverb'] });
   emit('taper', { vol: Array.from({ length: 101 }, (_, i) => volText(i / 100)), send: Array.from({ length: 101 }, (_, i) => volText(i / 100)) });
   emit('data', { layers: layersText, sets: setsText });
   sendPages();

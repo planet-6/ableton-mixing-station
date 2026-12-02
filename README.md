@@ -1,14 +1,63 @@
+<img src="scripts/app/icon.svg" width="88" alt="">
+
 # Ableton Mixing Station
 
-A touch mixing station for Ableton Live on an Android tablet, next to the mouse and keyboard: multitouch faders,
-sends, groups, transport, automation writing, undo and history, and a page for every device. Tap a device and the
-tablet shows its controls in one frame that is the same for every plugin, like a console's channel screen: a graph for
-the device's kind, its main controls, the rest in sections and, always on the right, In · Out · Mix. The kind (one of
-about 30 screen families: band EQ, compressor, gate, limiter, reverb, delay, stereo, fader console, channel strip …)
-comes from the plugin's name or from what its controls do.
+A touch mixing station for Ableton Live on an Android tablet, next to the mouse and keyboard. The tablet follows the
+open set by itself (tracks, groups, returns, names, colors and devices appear without any mapping) and gives you
+faders under your fingers, a page for every plugin and a fast way to write automation.
 
-Built for a Galaxy Tab S7 FE in landscape; any Android tablet with Chrome works. The Mac runs a small bridge between
-Live and the tablet; the tablet reaches it over USB or Wi-Fi debugging, so no network setup is needed.
+![The mixer: every track of the set with its devices, sends, pan, fader, meter, solo and arm](media/mixer.png)
+
+## What it does
+
+**A mixer you can touch.** Multitouch faders with meters, pan, sends (or sends on the faders), track on, solo and arm,
+in Live's order with group strips. Layers show Tracks, Groups, Returns or your own selection of tracks; the Main strip
+stays on the right, with a **Dim** button for quiet listening. The transport bar is Live's control bar: tempo,
+position, play, stop, record, automation arm, loop, metronome, undo, redo and a history of every change, each of which
+can be reverted.
+
+**A page for every device.** Tap a device and the tablet shows its controls. Every page has the same frame, like a
+console's channel screen: a graph for that kind of device, its main controls under it, the rest in sections and,
+always in the same place on the right, the **In · Out · Mix** faders. About 30 kinds of device are recognized by the
+plugin's name, or for an unknown plugin by what its controls do: a role dictionary knows that Threshold, Thresh and
+CompThresh are the same control.
+
+<table>
+<tr>
+<td width="50%"><img src="media/eq.png" alt="SSL channel strip: EQ curve with draggable bands and the compressor curve side by side"><br><sub><b>Channel strip</b>: EQ curve with draggable bands next to the dynamics</sub></td>
+<td width="50%"><img src="media/comp.png" alt="Pro-C 2: transfer curve with the threshold point"><br><sub><b>Compressor</b>: transfer curve, drag the point for threshold</sub></td>
+</tr>
+<tr>
+<td><img src="media/console.png" alt="CLA Drums: a row of faders with a choice under each"><br><sub><b>Fader console</b> (CLA, JJP, GW, OneKnob): one fader per control</sub></td>
+<td><img src="media/stereo.png" alt="Ozone Imager: a width fan for each of four bands"><br><sub><b>Stereo</b>: width fan per band</sub></td>
+</tr>
+<tr>
+<td><img src="media/multifx.png" alt="Space Rider: chorus, delay and reverb levels as bars"><br><sub><b>Multi-effect</b>: the level of each effect, sections per effect</sub></td>
+<td><img src="media/limiter.png" alt="Pro-L 2: gain pushes the curve into the ceiling"><br><sub><b>Limiter</b>: drag gain into the ceiling</sub></td>
+</tr>
+</table>
+
+Also covered: gates and expanders, clippers, 1176 and LA-2A kinds (big input and output with ratio buttons), spectral
+EQs, de-essers and low-end plugins (shaded ranges), multiband dynamics (crossovers with each band's values), reverbs
+(the tail), delays (the echo pattern), saturation (drive curve with harmonics), modulation (the LFO shape), pitch,
+racks (named macros first) and instruments.
+
+**Automation in one pass.** Pin any control and it gets a fader in the track's Automation panel; parameters that
+already have automation are there by themselves, and **Recently touched** picks up what you just moved on the tablet
+or in Live. Pinned parameters from all tracks also form the **Write set** layer, so several plugins on several tracks
+can be ridden in one pass. Touch or Latch writing, Re-enable per parameter, and **Simplify** runs Live's Simplify
+Envelope on the lane under the mouse.
+
+![Automation on a track: faders for pinned and automated parameters, one with Re-enable](media/automation.png)
+
+**A Mac app, no setup.** Ableton Mixing Station.app starts the bridge without a Terminal window, keeps the tablet
+connected over USB or Wi-Fi debugging and stops everything when you quit it. Clicking its Dock icon tells you whether
+Live and the tablet are connected.
+
+Built for a Galaxy Tab S7 FE in landscape; any Android tablet with Chrome works. Live sends no plugin graphics, meters
+or analyzers, so the graphs are drawn from the parameter values.
+
+## How it fits together
 
 ```
 remote-script/DevicePages   Remote Script inside Live (fork of AbletonOSC, Python)
@@ -17,7 +66,8 @@ web/                        Tablet app: TypeScript without a framework, served w
 web/src/devices             Screen families, role dictionary, page layout and the curves drawn on the tablet
 scripts/                    Install, start and the Mac app (scripts/app)
 android/                    Optional APK: a minimal fullscreen WebView wrapper
-tools/mock-live.ts          A stand-in for Live with a small set, for UI work without Live
+media/                      Screenshots for this README
+tools/mock-live.ts          A stand-in for Live with a small set, for UI work without Live (the screenshots use it)
 tools/phase0                Measurement scripts for Live's undo and timing
 ```
 
@@ -86,7 +136,7 @@ same ports.
 | OSC (Live listens / bridge listens) | 11030 / 11031 |
 | Bridge and tablet app | http://localhost:8810 |
 
-## Track workspace and device pages
+## Using the tablet in detail
 
 - Tap a track name or a device slot. The workspace shows the track's strip, a list with **Automation** and the track's
   devices, and one panel on the right: the Automation faders or the page of the device tapped in the list.
