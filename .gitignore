@@ -1,0 +1,24 @@
+node_modules/
+dist/
+remote-script/DevicePages/logs/
+__pycache__/
+*.pyc
+.DS_Store
+*.app/
+
+# Local planning, design-tool and assistant notes (kept on disk, not published)
+CLAUDE.md
+.claude/
+PLAN.md
+FINDINGS.md
+PRODUCT.md
+DESIGN.md
+.impeccable/
+docs/
+remote-script/DevicePages/.github/
+
+# Android build output
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties

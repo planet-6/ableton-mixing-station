@@ -1,0 +1,12 @@
+{
+  "name": "ableton-mixing-station",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=23.6"
+  },
+  "scripts": {
+    "start": "node --no-warnings bridge/src/server.ts",
+    "phase0": "node --no-warnings tools/phase0/phase0.ts"
+  }
+}

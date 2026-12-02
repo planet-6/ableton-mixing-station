@@ -1,0 +1,10 @@
+{
+  "name": "Ableton Mixing Station",
+  "short_name": "Mixing Station",
+  "start_url": "/",
+  "display": "fullscreen",
+  "orientation": "landscape",
+  "background_color": "#1c1c1c",
+  "theme_color": "#2b2b2b",
+  "icons": [{ "src": "/assets/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }]
+}
