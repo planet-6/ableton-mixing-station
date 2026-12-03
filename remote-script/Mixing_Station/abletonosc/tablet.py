@@ -1,5 +1,5 @@
 """
-Device Pages extensions on top of AbletonOSC.
+Mixing Station extensions on top of AbletonOSC.
 
 Addressing used by every /tm/* message:
   track ref:  "t<i>" = song.tracks[i], "r<i>" = song.return_tracks[i], "m" = master track
@@ -11,17 +11,12 @@ import traceback
 
 import Live
 
-import importlib
-
 from .handler import AbletonOSCHandler
-from . import tablet_state
+from .tablet_state import TabletState
 
-# /live/api/reload runs the reload list of the Manager that Live loaded at startup; reloading the state
-# module here keeps it current even when that list predates it.
-importlib.reload(tablet_state)
-TabletState = tablet_state.TabletState
-
-FAST_INTERVAL_MS = 5
+# Live's control surface tick is about 100 ms; a Live.Base.Timer reads OSC far more often. An idle tick costs one
+# non-blocking recvfrom. Change at run time with /tm/debug/fast <ms> and measure with `npm run phase0 ping`.
+FAST_INTERVAL_MS = 2
 
 
 class TabletHandler(AbletonOSCHandler):
@@ -178,6 +173,18 @@ class TabletHandler(AbletonOSCHandler):
         def t_set(params):
             st().set_track(str(params[0]), str(params[1]), bool(params[2]))
 
+        def t_select(params):
+            st().select_track(str(params[0]))
+
+        def r_add(params):
+            st().add_return(str(params[0]) if params else "")
+
+        def r_name(params):
+            st().rename_return(str(params[0]), str(params[1]))
+
+        def r_del(params):
+            st().delete_return(str(params[0]))
+
         def d_on(params):
             st().device_on(str(params[0]), bool(params[1]))
 
@@ -258,13 +265,6 @@ class TabletHandler(AbletonOSCHandler):
                              str(device.parameters[0].name) if len(device.parameters) else ""])
             return tuple(rows)
 
-        def device_params(params):
-            tref, d = str(params[0]), int(params[1])
-            rows = [tref, d]
-            for p in self._track(tref).devices[d].parameters:
-                rows.extend([str(p.name), float(p.value), int(p.automation_state)])
-            return tuple(rows)
-
         def param_get(params):
             tref, pref = str(params[0]), str(params[1])
             return self._param_state(tref, pref, self._param(tref, pref))
@@ -279,9 +279,6 @@ class TabletHandler(AbletonOSCHandler):
 
         def param_end(params):
             self._param(str(params[0]), str(params[1])).end_gesture()
-
-        def param_re_enable(params):
-            self._param(str(params[0]), str(params[1])).re_enable_automation()
 
         def param_listen(params):
             tref, pref = str(params[0]), str(params[1])
@@ -338,14 +335,6 @@ class TabletHandler(AbletonOSCHandler):
             app_view.show_view("Detail/DeviceChain")
             return (tref, d, str(device.name))
 
-        def plugin_editor(params):
-            # PluginDevice.is_editor_open (Live 12.4): get, or set when a third arg is given
-            tref, d = str(params[0]), int(params[1])
-            device = self._track(tref).devices[d]
-            if len(params) > 2:
-                device.is_editor_open = bool(params[2])
-            return (tref, d, int(device.is_editor_open))
-
         def debug_dir(params):
             obj = self._resolve_path(str(params[0]))
             return tuple(name for name in dir(obj) if not name.startswith("__"))
@@ -355,10 +344,6 @@ class TabletHandler(AbletonOSCHandler):
             attr = getattr(obj, str(params[1]))
             doc = getattr(attr, "__doc__", "") or ""
             return (str(params[1]), doc[:4000])
-
-        def debug_get(params):
-            obj = self._resolve_path(str(params[0]))
-            return (str(params[1]), repr(getattr(obj, str(params[1]))))
 
         def fast_processing(params):
             if params:
@@ -374,6 +359,10 @@ class TabletHandler(AbletonOSCHandler):
             "/tm/p/default": p_default,
             "/tm/p/re_enable": p_re_enable,
             "/tm/t/set": t_set,
+            "/tm/t/select": t_select,
+            "/tm/r/add": r_add,
+            "/tm/r/name": r_name,
+            "/tm/r/del": r_del,
             "/tm/d/on": d_on,
             "/tm/d/open": d_open,
             "/tm/d/params": d_params,
@@ -387,21 +376,16 @@ class TabletHandler(AbletonOSCHandler):
             "/tm/song/set": song_set,
             "/tm/set/summary": set_summary,
             "/tm/track/devices": devices,
-            "/tm/device/params": device_params,
             "/tm/param/get": param_get,
             "/tm/param/set": param_set,
             "/tm/param/begin_gesture": param_begin,
             "/tm/param/end_gesture": param_end,
-            "/tm/param/re_enable": param_re_enable,
             "/tm/param/listen": param_listen,
             "/tm/param/unlisten": param_unlisten,
-            "/tm/view/get/selected_parameter": selected_parameter,
             "/tm/view/listen/selected_parameter": listen_selected_parameter,
             "/tm/view/select_device": select_device,
-            "/tm/device/editor": plugin_editor,
             "/tm/debug/dir": debug_dir,
             "/tm/debug/doc": debug_doc,
-            "/tm/debug/get": debug_get,
         }
         for address, fn in handlers.items():
             server.add_handler(address, self._guarded(address, fn))

@@ -1,14 +1,16 @@
-// Stand-in for the DevicePages Remote Script, for UI work without Live: a small set with EQ Eight, Compressor,
+// Stand-in for the Mixing Station Remote Script, for UI work without Live: a small set with EQ Eight, Compressor,
 // Utility, a compressor plugin and a plugin that shares no parameters (soothe3 before Configure).
 // Usage: node tools/mock-live.ts   (then start the bridge as usual; stop this before opening Live)
 import dgram from 'node:dgram';
-import { decode, encode } from '../bridge/src/osc.ts';
+import { decode, encodeDatagrams, PartJoiner } from '../bridge/src/osc.ts';
 import type { OscArg } from '../bridge/src/osc.ts';
 
 const LISTEN = 11030, REPLY = 11031;
 const sock = dgram.createSocket('udp4');
-const out = (address: string, args: OscArg[] = []) => sock.send(encode(address, args), REPLY, '127.0.0.1');
+// long texts go out in parts and come in as parts, exactly as with the Remote Script (see osc.ts)
+const out = (address: string, args: OscArg[] = []) => { for (const b of encodeDatagrams(address, args)) sock.send(b, REPLY, '127.0.0.1'); };
 const emit = (e: string, fields: Record<string, unknown> = {}) => out('/tm/ev', [JSON.stringify({ ...fields, e })]);
+const parts = new PartJoiner();
 
 type P = { id: string; name: string; v: number; s: string; min: number; max: number; d: number; a: 0 | 1 | 2; q: boolean; items?: string[]; fmt: (v: number) => string };
 let n = 0;
@@ -180,13 +182,18 @@ const trackJson = (t: T) => ({ id: t.id, kind: t.kind, name: t.name, color: t.co
 // a few parameters with automation, one of them overridden, and a couple pinned
 const byName = (t: T, dev: string, name: string) => t.devices.find(d => d.name === dev)?.params.find(p => p.name === name) as P;
 byName(tracks[0], 'Kick Comp', 'Threshold').a = 1;
+tracks[1].vol.a = 1; // volume automation on Lead Vocal
 byName(tracks[0], 'Kick EQ', '2 Gain A').a = 2;
 tracks[0].pins = new Set([byName(tracks[0], 'Kick EQ', '2 Gain A').id, byName(tracks[0], 'Pro-C 2', 'Ratio').id]);
 tracks[1].pins = new Set([byName(tracks[1], 'Utility', 'Stereo Width').id]);
+// MOCK_BIG=1: every EQ Eight parameter on Kick automated, so its track event is far over one UDP datagram
+if (process.env.MOCK_BIG === '1') for (const p of tracks[0].devices[0].params) p.a = 1;
 const devices = new Map(tracks.flatMap(t => t.devices.map(d => [d.id, { d, t }] as const)));
 const song = { is_playing: false, record_mode: false, session_automation_record: false, re_enable_automation_enabled: false,
   arrangement_overdub: false, loop: false, metronome: false, tempo: 120, signature_numerator: 4, signature_denominator: 4, can_undo: true, can_redo: false };
 let pages: string[] = [];
+let rn = 0;
+let selTrack: string | null = 'T1';
 let layersText = '[]', setsText = '[]';
 let pos = 64;
 const ownerOf = (id: string) => { for (const t of tracks) for (const d of t.devices) if (d.params.some(p => p.id === id)) return { t, d }; return null; };
@@ -202,10 +209,12 @@ function sendPages(): void {
 function sync(): void {
   emit('song', { full: true, ...song });
   for (const t of tracks) emit('track', trackJson(t));
-  emit('layout', { tracks: ['T1', 'T5', 'T9', 'T10', 'T11', 'T6', 'T12', 'T13', 'T2', 'T14', 'T7', 'T8'], returns: ['T3'], master: 'T4', returnNames: ['A-Reverb'] });
+  const returns = tracks.filter(t => t.kind === 'return');
+  emit('layout', { tracks: ['T1', 'T5', 'T9', 'T10', 'T11', 'T6', 'T12', 'T13', 'T2', 'T14', 'T7', 'T8'], returns: returns.map(t => t.id), master: 'T4', returnNames: returns.map(t => t.name) });
   emit('taper', { vol: Array.from({ length: 101 }, (_, i) => volText(i / 100)), send: Array.from({ length: 101 }, (_, i) => volText(i / 100)) });
   emit('data', { layers: layersText, sets: setsText });
   sendPages();
+  emit('seltrack', { id: selTrack });
   emit('sync_end');
 }
 function setValue(id: string, v: number): void {
@@ -218,7 +227,9 @@ function setValue(id: string, v: number): void {
 }
 
 sock.on('message', buf => {
-  for (const m of decode(buf)) {
+  for (const part of decode(buf)) {
+    const m = parts.accept(part);
+    if (!m) continue;
     const a = m.args;
     switch (m.address) {
       case '/tm/ping': out('/tm/ping', [String(a[0] ?? ''), Date.now() / 1000]); break;
@@ -251,10 +262,32 @@ sock.on('message', buf => {
         if (m === 'stop_playing') { song.is_playing = false; emit('song', { is_playing: false }); }
         break;
       }
+      case '/tm/t/select': if (tracks.some(t => t.id === String(a[0]))) { selTrack = String(a[0]); emit('seltrack', { id: selTrack }); } break;
       case '/tm/t/set': {
         const t = tracks.find(x => x.id === String(a[0]));
         const prop = String(a[1]) as 'mute' | 'solo' | 'arm';
         if (t) { (t as Record<string, unknown>)[prop] = Boolean(a[2]); emit('track', trackJson(t)); }
+        break;
+      }
+      // return tracks: added before the main track, with a send on every audio track; Live resyncs after either
+      case '/tm/r/add': {
+        const at = tracks.findIndex(t => t.kind === 'master');
+        const letter = String.fromCharCode(65 + tracks.filter(t => t.kind === 'return').length);
+        const colors = ['#e07a5f', '#81b29a', '#f2cc8f', '#9b8cff'];
+        tracks.splice(at, 0, { id: `R${++rn}`, kind: 'return', name: String(a[0] ?? '') || `${letter}-Return`, color: colors[rn % colors.length],
+          parent: null, vol: vol(), pan: pan(), sends: [], devices: [], mute: false, solo: false, arm: null });
+        for (const t of tracks) if (t.kind !== 'return' && t.kind !== 'master') t.sends.push(sendP(0));
+        sync();
+        break;
+      }
+      case '/tm/r/name': { const t = tracks.find(x => x.id === String(a[0]) && x.kind === 'return'); if (t) { t.name = String(a[1]); emit('track', trackJson(t)); } break; }
+      case '/tm/r/del': {
+        const rets = tracks.filter(t => t.kind === 'return');
+        const i = rets.findIndex(t => t.id === String(a[0]));
+        if (i < 0) break;
+        tracks.splice(tracks.indexOf(rets[i]), 1);
+        for (const t of tracks) if (t.kind !== 'return' && t.kind !== 'master' && t.sends.length > i) t.sends.splice(i, 1);
+        sync();
         break;
       }
       default: break; // touch, release, song calls: nothing to model

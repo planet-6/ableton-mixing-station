@@ -1,4 +1,4 @@
-// Faders for device parameters: the track's Automation panel and the Write set layer. Several can be ridden at once;
+// Faders for device parameters: the track's Automation panel and the Automation layer. Several can be ridden at once;
 // each writes while touched (or until Stop with Latch). Overridden automation gets a Re-enable button of its own.
 import { IC } from '../icons.ts';
 import { attachDrag } from '../drag.ts';
@@ -37,7 +37,7 @@ export function makeParamFader(p: ShownParam, refs: Ref[], band?: Track): HTMLEl
   }
   col.append(fz.zone, val, lab);
   ariaSlider(fz.zone, `${p.devName} ${p.name}`, true);
-  attachDrag(fz.zone, { axis: 'y', len: () => fz.travel, centerEl: fz.trk, paramId: () => p.id, doubleTapDefault: true });
+  attachDrag(fz.zone, { axis: 'y', len: () => fz.travel, centerEl: fz.trk, capEl: fz.cap, paramId: () => p.id, doubleTapDefault: true });
   refs.push({ pid: p.id, col, fz, val, li: lab.querySelector('span i') as HTMLElement, lt: lab.querySelector('em') as HTMLElement, re, last: '' });
   return col;
 }

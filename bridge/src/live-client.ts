@@ -1,10 +1,13 @@
-// UDP client for the DevicePages Remote Script running inside Live.
+// UDP client for the Mixing Station Remote Script running inside Live.
 import dgram from 'node:dgram';
-import { encode, decode } from './osc.ts';
+import { decode, encodeDatagrams, PartJoiner } from './osc.ts';
 import type { OscArg, OscMessage } from './osc.ts';
 
 export const LIVE_PORT = 11030;
 export const REPLY_PORT = 11031;
+/** Anything still longer is not sent (a long text is already split into parts, see osc.ts). */
+const MAX_DATAGRAM = 9000;
+const RECV_BUFFER = 4 << 20; // a full sync of a large set arrives as one burst of datagrams
 
 type Waiter = { resolve: (m: OscMessage) => void; reject: (e: Error) => void; timer: NodeJS.Timeout };
 
@@ -12,6 +15,7 @@ export class LiveClient {
   private sock = dgram.createSocket('udp4');
   private waiters = new Map<string, Waiter[]>();
   private listeners = new Map<string, Set<(m: OscMessage) => void>>();
+  private parts = new PartJoiner();
   onError: (address: string, message: string) => void = (a, m) => console.error(`[live error] ${a}: ${m}`);
 
   async open(): Promise<void> {
@@ -19,8 +23,11 @@ export class LiveClient {
       this.sock.once('error', reject);
       this.sock.bind(REPLY_PORT, '127.0.0.1', () => { this.sock.off('error', reject); resolve(); });
     });
+    try { this.sock.setRecvBufferSize(RECV_BUFFER); } catch { /* the system default still works for small sets */ }
+    // a failed send must never stop the bridge (an unhandled 'error' event would)
+    this.sock.on('error', err => console.warn('[live] udp', err.message));
     this.sock.on('message', buf => {
-      for (const m of decode(buf)) this.dispatch(m);
+      try { for (const m of decode(buf)) this.dispatch(m); } catch (err) { console.warn('[live] bad datagram', err); }
     });
   }
 
@@ -30,7 +37,9 @@ export class LiveClient {
     this.sock.close();
   }
 
-  private dispatch(m: OscMessage): void {
+  private dispatch(part: OscMessage): void {
+    const m = this.parts.accept(part);
+    if (!m) return;
     if (m.address === '/tm/error' || m.address === '/live/error') {
       const [addr, msg] = m.args.length > 1 ? m.args : ['', m.args[0]];
       this.onError(String(addr), String(msg));
@@ -47,7 +56,10 @@ export class LiveClient {
   }
 
   send(address: string, args: OscArg[] = []): void {
-    this.sock.send(encode(address, args), LIVE_PORT, '127.0.0.1');
+    for (const buf of encodeDatagrams(address, args)) {
+      if (buf.length > MAX_DATAGRAM) { console.warn(`[live] ${address} is ${buf.length} bytes, too long for one datagram; not sent`); return; }
+      this.sock.send(buf, LIVE_PORT, '127.0.0.1', err => { if (err) console.warn(`[live] ${address}: ${err.message}`); });
+    }
   }
 
   request(address: string, args: OscArg[] = [], timeoutMs = 2000): Promise<OscMessage> {

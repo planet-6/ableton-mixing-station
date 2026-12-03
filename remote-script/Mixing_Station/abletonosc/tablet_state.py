@@ -26,15 +26,16 @@ KIND_LIVE, KIND_PLUGIN, KIND_RACK = "live", "plugin", "rack"
 SONG_PROPS = ("is_playing", "record_mode", "session_automation_record", "re_enable_automation_enabled",
               "arrangement_overdub", "loop", "metronome", "tempo", "signature_numerator",
               "signature_denominator")
+# Stored inside the user's Live sets: the names stay as they were before the rename, or sets lose their pins and layers
 PIN_KEY = "device_pages_pins"
 LAYERS_KEY = "device_pages_layers"
 SETS_KEY = "device_pages_sets"
 SCAN_SLICE = 400          # device parameters checked per housekeeping pass
-HOUSEKEEPING_S = 0.04     # meters, position, undo state, automation scan
+METERS_S = 0.02           # meters and song position, 50 per second
+HOUSEKEEPING_S = 0.04     # undo state, automation scan
 TOUCH_TIMEOUT_S = 2.5     # release touches when the bridge goes silent
 DEVICE_PAGES_MAX = 4      # devices watched at once (one per open tablet page)
 ITEMS_MAX = 64            # value names sent for quantized parameters with at most this many steps
-PAGE_CHUNK_BYTES = 6000   # a device page goes out in parts: macOS refuses UDP datagrams above about 9 KB
 UNDO_CLOSE_S = 0.15       # a gesture's undo step closes a few ticks after release; closed in the same tick as
                           # its changes, Live folds them into the next undo step (measured: 3/3 merged at once, 0/6 at 150 ms)
 
@@ -68,6 +69,7 @@ class TabletState:
         self._undo_close_at = None
         self._last_rx = time.monotonic()
         self._last_housekeeping = 0.0
+        self._last_meters = 0.0
         self._meters = {}
         self._song_cache = {}
         self._last_pos = None
@@ -88,6 +90,7 @@ class TabletState:
 
     def emit(self, event, **fields):
         fields["e"] = event
+        # a long event (a track with many automated parameters, a device page) goes out in parts: see osc_server.py
         self._send_raw("/tm/ev", (json.dumps(fields, separators=(",", ":")),))
 
     # ------------------------------------------------------------ listeners
@@ -130,6 +133,7 @@ class TabletState:
         self._listen(song, "return_tracks", self._structure_changed)
         self._listen(song, "visible_tracks", self._structure_changed)
         self._listen(song.view, "selected_parameter", self._selected_changed)
+        self._listen(song.view, "selected_track", self._selected_track_changed)
         self._track_ids = []
         for track in self._all_tracks():
             tid = self.oid("T", track)
@@ -344,6 +348,7 @@ class TabletState:
         self.emit("data", layers=self.song.get_data(LAYERS_KEY, "[]") or "[]",
                   sets=self.song.get_data(SETS_KEY, "[]") or "[]")
         self._watch_pages()
+        self._selected_track_changed()
         self.emit("sync_end")
 
     def emit_taper(self):
@@ -370,6 +375,16 @@ class TabletState:
         value = getattr(self.song, prop)
         self._song_cache[prop] = value
         self.emit("song", **{prop: value})
+
+    def _selected_track_changed(self):
+        track = self.song.view.selected_track
+        self.emit("seltrack", id=self.oid("T", track) if track is not None else None)
+
+    def select_track(self, tid):
+        """Selects the track in Live, as a click on its title would; Live then shows its devices."""
+        track = self.obj(tid)
+        if track is not None and track != self.song.view.selected_track:
+            self.song.view.selected_track = track
 
     def _selected_changed(self):
         param = self.song.view.selected_parameter
@@ -412,16 +427,21 @@ class TabletState:
         if self._touches and now - self._last_rx > TOUCH_TIMEOUT_S:
             self.logger.warning("Bridge silent with open touches; releasing them")
             self._release_all()
+        song = self.song
+        if now - self._last_meters >= METERS_S:
+            self._last_meters = now
+            self._emit_meters(song)
         if now - self._last_housekeeping < HOUSEKEEPING_S:
             return
         self._last_housekeeping = now
-
-        song = self.song
         for prop in ("can_undo", "can_redo"):
             value = bool(getattr(song, prop))
             if self._song_cache.get(prop) != value:
                 self._song_cache[prop] = value
                 self.emit("song", **{prop: value})
+        self._scan_slice()
+
+    def _emit_meters(self, song):
         pos = round(song.current_song_time, 3)
         if pos != self._last_pos:
             self._last_pos = pos
@@ -438,7 +458,6 @@ class TabletState:
                 self._meters[key] = level
         if meters:
             self.emit("m", v=meters)
-        self._scan_slice()
 
     # --------------------------------------------------------------- commands
     def touch(self, pid):
@@ -510,6 +529,32 @@ class TabletState:
             return
         self.flush_undo()
         setattr(track, prop, bool(value))
+
+    # ------------------------------------------------------------ return tracks
+    # Adding or deleting a return changes every track's sends; the return_tracks listener rebuilds and resyncs.
+    def add_return(self, name):
+        self.flush_undo()
+        self.song.create_return_track()
+        name = name.strip()
+        if name:
+            self.song.return_tracks[-1].name = name
+
+    def _return(self, tid):
+        track = self.obj(tid)
+        return track if track is not None and track in list(self.song.return_tracks) else None
+
+    def rename_return(self, tid, name):
+        track = self._return(tid)
+        name = name.strip()
+        if track is not None and name:
+            self.flush_undo()
+            track.name = name
+
+    def delete_return(self, tid):
+        track = self._return(tid)
+        if track is not None:
+            self.flush_undo()
+            self.song.delete_return_track(list(self.song.return_tracks).index(track))
 
     def device_on(self, did, on):
         device = self.obj(did)
@@ -586,21 +631,6 @@ class TabletState:
                 "name": str(device.name), "cls": str(device.class_name),
                 "cdn": str(getattr(device, "class_display_name", "") or ""), "params": params}
 
-    def _emit_page(self, page):
-        """Sends a page as numbered parts ("part" of "parts"); the bridge joins them before the tablet sees the page."""
-        params = page.pop("params")
-        chunks, cur, size = [], [], 0
-        for item in params:
-            n = len(json.dumps(item, separators=(",", ":")))
-            if cur and size + n > PAGE_CHUNK_BYTES:
-                chunks.append(cur)
-                cur, size = [], 0
-            cur.append(item)
-            size += n
-        chunks.append(cur)
-        for i, chunk in enumerate(chunks):
-            self.emit("dev", part=i, parts=len(chunks), params=chunk, **page)
-
     def set_pages(self, ids):
         self._pages = [str(i) for i in ids if i][:DEVICE_PAGES_MAX]
         self._watch_pages()
@@ -627,7 +657,7 @@ class TabletState:
                 self.logger.warning("device page %s failed: %s" % (did, e))
                 self.emit("devGone", id=did)
                 continue
-            self._emit_page(page)
+            self.emit("dev", **page)
             for param in list(device.parameters)[1:]:
                 pid = "P%x" % param._live_ptr
                 if pid in self._watched:

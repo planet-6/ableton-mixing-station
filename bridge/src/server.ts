@@ -1,7 +1,8 @@
-// Bridge: talks to the DevicePages Remote Script over OSC/UDP and to tablets over WebSocket,
+// Bridge: talks to the Mixing Station Remote Script over OSC/UDP and to tablets over WebSocket,
 // serves the web app and keeps the change history.
 import { createServer } from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import type { Duplex } from 'node:stream';
 import { readFile, stat } from 'node:fs/promises';
 import { stripTypeScriptTypes } from 'node:module';
 import { extname, join, normalize, resolve } from 'node:path';
@@ -13,8 +14,9 @@ import type {
   DevicePage, HistoryEntry, Layer, Layout, Param, RecentParam, Selected, Snapshot, Song, Taper, ToBridge, ToTablet, Track,
   TransportAction, WriteSet,
 } from '../../web/src/protocol.ts';
-import { PORT } from '../../web/src/protocol.ts';
-import { dbToNorm, denorm, parseDb } from '../../web/src/format.ts';
+import { MAX_RETURNS, PORT } from '../../web/src/protocol.ts';
+import { dbToNorm, denorm, parseDb, sendLetter } from '../../web/src/format.ts';
+import { EchoTimer, Samples } from '../../web/src/latency.ts';
 
 const WEB_ROOT = resolve(import.meta.dirname, '../../web');
 const LIVE_PING_MS = 500;
@@ -35,6 +37,7 @@ const model = {
   tracks: {} as Record<string, Track>,
   pos: 0,
   sel: null as Selected | null,
+  selTrack: null as string | null,
   taper: null as Taper | null,
   layers: [] as Layer[],
   devs: {} as Record<string, DevicePage>,
@@ -42,11 +45,11 @@ const model = {
   recent: [] as RecentParam[],
 };
 const params = new Map<string, ParamRef>();
-const pageParts = new Map<string, DevicePage>(); // device pages still arriving in parts
+/** A device's "Device On" parameter id -> its track id, so a value event finds its device without a search. */
+const onParams = new Map<string, string>();
 const history: HistoryEntry[] = [];
 let historyN = 0;
 
-const sendLetter = (i: number) => String.fromCharCode(65 + i);
 
 function indexTrack(track: Track): void {
   const add = (p: Param, what: string) => params.set(p.id, { track: track.id, what, param: p });
@@ -54,6 +57,7 @@ function indexTrack(track: Track): void {
   add(track.pan, 'Pan');
   track.sends.forEach((s, i) => add(s, `Send ${sendLetter(i)}`));
   for (const p of track.params) params.set(p.id, { track: track.id, what: `${p.devName}: ${p.name}`, param: p, devName: p.devName });
+  for (const d of track.devices) if (d.onP) onParams.set(d.onP, track.id);
 }
 
 /** Remembers a device parameter touched on the tablet or in Live, newest first. */
@@ -99,9 +103,11 @@ function onLiveEvent(ev: Record<string, unknown>): void {
       const id = String(ev.id), v = Number(ev.v), s = String(ev.s);
       const ref = params.get(id);
       if (ref) { ref.param.v = v; ref.param.s = s; }
-      for (const t of Object.values(model.tracks)) {
-        const d = t.devices.find(x => x.onP === id);
-        if (!d) continue;
+      liveEcho.answered(id, performance.now());
+      const ot = onParams.get(id);
+      const t = ot ? model.tracks[ot] : undefined;
+      const d = t?.devices.find(x => x.onP === id);
+      if (t && d) {
         if (undoWatch && d.on !== v > 0.5) undoWatch.changed.add(`${t.name} ${d.name}`);
         d.on = v > 0.5;
       }
@@ -134,15 +140,8 @@ function onLiveEvent(ev: Record<string, unknown>): void {
       break;
     }
     case 'dev': {
-      // a page arrives in parts (UDP datagrams are small); collect them and publish the whole page once
-      const { e, part, parts, ...rest } = ev;
-      const piece = rest as unknown as DevicePage;
-      const n = Number(part ?? 0), total = Number(parts ?? 1);
-      const prev = pageParts.get(piece.id);
-      const joined: DevicePage = n === 0 || !prev ? piece : { ...piece, params: [...prev.params, ...piece.params] };
-      if (n < total - 1) { pageParts.set(piece.id, joined); break; }
-      pageParts.delete(piece.id);
-      const dev = joined;
+      const { e, ...rest } = ev;
+      const dev = rest as unknown as DevicePage;
       model.devs[dev.id] = dev;
       const track = dev.track ?? '';
       for (const p of dev.params) params.set(p.id, { track, what: `${dev.name}: ${p.name}`, param: p, devName: dev.name });
@@ -154,6 +153,10 @@ function onLiveEvent(ev: Record<string, unknown>): void {
       if (!model.syncing) broadcast({ t: 'devGone', id: String(ev.id) });
       break;
     }
+    case 'seltrack':
+      model.selTrack = ev.id ? String(ev.id) : null;
+      if (!model.syncing) broadcast({ t: 'selTrack', id: model.selTrack });
+      break;
     case 'dparams': broadcast({ t: 'dparams', dev: String(ev.dev), list: ev.list as { id: string; name: string }[] }); break;
     case 'taper': model.taper = { vol: ev.vol as string[], send: ev.send as string[] | undefined }; break;
     case 'data': {
@@ -178,10 +181,14 @@ function onLiveEvent(ev: Record<string, unknown>): void {
 const live = new LiveClient();
 live.onError = (address, message) => console.warn(`[live] ${address}: ${message}`);
 let lastPong = 0;
+// Settings > Latency: the heartbeat's round trip to the Remote Script, and moves until Live reports the new value
+const livePing = new Samples();
+const liveEcho = new EchoTimer();
 
 function requestSync(): void {
   model.syncing = true;
   params.clear();
+  onParams.clear();
   live.send('/tm/d/watch', [...new Set(pages.values())]); // a reloaded Remote Script forgets open pages
   live.send('/tm/sync');
 }
@@ -190,8 +197,11 @@ async function liveLoop(): Promise<void> {
   live.on('/tm/ev', m => {
     try { onLiveEvent(JSON.parse(String(m.args[0]))); } catch (err) { console.warn('[live] bad event', err); }
   });
-  live.on('/tm/ping', () => {
+  live.on('/tm/ping', m => {
     lastPong = Date.now();
+    // the heartbeat carries its send time ("t<ms>"); pings forwarded for tablets carry "hb"
+    const token = String(m.args[0] ?? '');
+    if (token.startsWith('t')) livePing.add(performance.now() - Number(token.slice(1)));
     if (!model.live) {
       model.live = true;
       console.log('[live] connected, syncing');
@@ -199,7 +209,7 @@ async function liveLoop(): Promise<void> {
     }
   });
   setInterval(() => {
-    live.send('/tm/ping', ['hb']);
+    live.send('/tm/ping', [`t${performance.now()}`]);
     if (model.live && Date.now() - lastPong > LIVE_TIMEOUT_MS) {
       model.live = false;
       dim = null; // Live may come back with another set
@@ -366,6 +376,8 @@ function revert(n: number): void {
 
 // ------------------------------------------------------------------ tablets
 const clients = new Map<WsConnection, number>();
+/** Mixer windows of the Mac app (their user agent carries MixingStationMac); /status counts them apart from tablets. */
+const macWindows = new Set<WsConnection>();
 
 // Device pages: each tablet shows at most one device; Live listens to the union of them
 const pages = new Map<number, string>();
@@ -384,19 +396,23 @@ function broadcast(msg: ToTablet): void {
 function sendSnapshot(c: WsConnection): void {
   const snap: Snapshot = { t: 'hello', live: model.live && !model.syncing, song: model.song, layout: model.layout,
     tracks: model.tracks, pos: model.pos, sel: model.sel, history, taper: model.taper, layers: model.layers, devs: model.devs,
-    recent: model.recent, sets: model.sets, latched: [...latched.keys()], dim: Boolean(dim) };
+    recent: model.recent, sets: model.sets, latched: [...latched.keys()], dim: Boolean(dim), selTrack: model.selTrack };
   c.send(JSON.stringify(snap));
 }
 
 function onTabletMessage(c: WsConnection, msg: ToBridge): void {
   const client = c.id;
   switch (msg.t) {
-    case 'ping': c.send(JSON.stringify({ t: 'pong', ts: msg.ts } satisfies ToTablet)); live.send('/tm/ping', ['hb']); break;
+    case 'ping':
+      c.send(JSON.stringify({ t: 'pong', ts: msg.ts, live: livePing.stats(), echo: liveEcho.samples.stats() } satisfies ToTablet));
+      live.send('/tm/ping', ['hb']);
+      break;
     case 'touch': touch(client, msg.id); break;
     case 'move': {
       const ref = params.get(msg.id);
       if (!ref) break;
       const v = Math.min(ref.param.max, Math.max(ref.param.min, msg.v));
+      liveEcho.moved(msg.id, performance.now());
       live.send('/tm/p/set', [msg.id, v]);
       break;
     }
@@ -455,6 +471,19 @@ function onTabletMessage(c: WsConnection, msg: ToBridge): void {
       break;
     }
     case 'dparams': live.send('/tm/d/params', [msg.id]); break;
+    case 'selectTrack': if (model.tracks[msg.id]) live.send('/tm/t/select', [msg.id]); break;
+    case 'returnAdd':
+      if (model.layout.returns.length >= MAX_RETURNS) { c.send(JSON.stringify({ t: 'toast', text: `Live allows ${MAX_RETURNS} return tracks.` } satisfies ToTablet)); break; }
+      live.send('/tm/r/add', [msg.name.slice(0, 40)]);
+      break;
+    case 'returnName': live.send('/tm/r/name', [msg.id, msg.name.slice(0, 40)]); break;
+    case 'returnDel': {
+      const name = model.tracks[msg.id]?.name;
+      if (!name || !model.layout.returns.includes(msg.id)) break;
+      live.send('/tm/r/del', [msg.id]);
+      broadcast({ t: 'toast', text: `Deleted return ${name}. Undo in Live brings it back.` });
+      break;
+    }
     case 'page':
       if (msg.id) pages.set(client, msg.id); else pages.delete(client);
       sendPages();
@@ -504,28 +533,40 @@ async function serveStatic(req: IncomingMessage, res: ServerResponse): Promise<v
   }
 }
 
-const server = createServer((req, res) => {
-  // the Mac app asks this for the status it shows when its Dock icon is clicked
+function onRequest(req: IncomingMessage, res: ServerResponse): void {
+  // the Mac app asks this for the status it shows in its menus
   if (req.url === '/status') {
     res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-cache' });
-    res.end(JSON.stringify({ live: model.live && !model.syncing, tablets: clients.size }));
+    res.end(JSON.stringify({ live: model.live && !model.syncing, tablets: clients.size - macWindows.size }));
     return;
   }
   serveStatic(req, res).catch(() => res.writeHead(500).end());
-});
-server.on('upgrade', (req, socket) => {
+}
+
+function onUpgrade(req: IncomingMessage, socket: Duplex): void {
   if (!req.url?.startsWith('/ws')) { socket.destroy(); return; }
   const c = acceptUpgrade(req, socket);
   if (!c) return;
   clients.set(c, c.id);
+  if (String(req.headers['user-agent'] ?? '').includes('MixingStationMac')) macWindows.add(c);
   c.onMessage = text => {
     try { onTabletMessage(c, JSON.parse(text) as ToBridge); } catch (err) { console.warn('[tablet] bad message', err); }
   };
-  c.onClose = () => { clients.delete(c); releaseClient(c.id); if (pages.delete(c.id)) sendPages(); };
+  c.onClose = () => { clients.delete(c); macWindows.delete(c); releaseClient(c.id); if (pages.delete(c.id)) sendPages(); };
   if (model.live && !model.syncing) sendSnapshot(c);
   else c.send(JSON.stringify({ t: 'live', connected: false } satisfies ToTablet));
-});
+}
 
 await live.open();
 await liveLoop();
-server.listen(PORT, () => console.log(`Ableton Mixing Station bridge on http://localhost:${PORT}`));
+// Only this Mac: tablets come in through adb reverse (to localhost), the Mac app's window is local too. Nobody else on
+// the network can open the mixer or move anything in Live. Both loopbacks, since "localhost" may resolve to either.
+const listen = (host: string, required: boolean): Promise<void> => new Promise((resolve, reject) => {
+  const srv = createServer(onRequest);
+  srv.on('upgrade', onUpgrade);
+  srv.once('error', err => (required ? reject(err) : resolve())); // no IPv6 loopback: IPv4 alone is enough
+  srv.listen(PORT, host, () => resolve());
+});
+await listen('127.0.0.1', true);
+await listen('::1', false);
+console.log(`Ableton Mixing Station bridge on http://localhost:${PORT} (this Mac only)`);

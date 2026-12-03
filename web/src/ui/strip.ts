@@ -3,12 +3,13 @@
 import { ARC, IC } from '../icons.ts';
 import { attachDrag } from '../drag.ts';
 import { send } from '../net.ts';
-import { dbToNorm, el, esc, getTaper, mix, norm, pretty, SCALE_DB, textOn } from '../format.ts';
+import { dbToNorm, el, esc, getTaper, mix, norm, pretty, SCALE_DB, sendLetter, textOn } from '../format.ts';
 import { displayValue, isHeld, meters, returnColor, store } from '../store.ts';
 import { prefs } from '../prefs.ts';
 import type { Param, Track } from '../protocol.ts';
 import { ui } from './state.ts';
 import { toast } from './panels.ts';
+import { deviceOn, onPress, toggleDevice, toggleTrack, trackFlag } from '../press.ts';
 
 export type Ctx = 'lane' | 'track';
 /** dB scale on a fader, read from Live's own volume or send value texts; none for device parameters. */
@@ -28,6 +29,7 @@ export interface StripRef {
   act: HTMLButtonElement | null; so: HTMLButtonElement | null; ar: HTMLButtonElement | null;
   dim?: HTMLButtonElement; mnote?: HTMLElement;  // the main strip's Dim and the line under it
   nm: HTMLElement; slots: { did: string; el: HTMLElement }[];
+  inMst: boolean;  // the main strip on the right keeps the unit in narrow strips
   cache: Record<string, unknown>;
 }
 
@@ -113,12 +115,12 @@ function drawTicks(fz: Fz): void {
 export function makeStrip(t: Track, ctx: Ctx, hooks: StripHooks): StripRef {
   const isM = t.kind === 'master', isR = t.kind === 'return';
   const sendMode = ctx === 'lane' && ui.view === 'sends' && !isM && !isR;
-  const sendLetter = String.fromCharCode(65 + ui.send);
+  const sendL = sendLetter(ui.send);
   const st = el('div', `strip k-${t.kind}`);
   st.dataset.id = t.id;
   const r: StripRef = {
     tid: t.id, ctx, el: st, fz: makeFz(true, sendMode ? 'send' : 'vol'), val: el('div', 'val'), pf: el('div', 'pf'), ps: el('span'),
-    knobs: [], act: null, so: null, ar: null, nm: el('div', 'name'), slots: [], cache: {},
+    knobs: [], act: null, so: null, ar: null, nm: el('div', 'name'), slots: [], inMst: isM && ctx === 'lane', cache: {},
   };
 
   // device slots: as many rows as Settings ask for; more devices scroll inside the column
@@ -128,10 +130,7 @@ export function makeStrip(t: Track, ctx: Ctx, hooks: StripHooks): StripRef {
     const s = el('div', 'slot');
     const pw = el('button', 'pw');
     pw.setAttribute('aria-label', `Turn ${d.name} on or off`);
-    pw.addEventListener('click', () => {
-      const cur = store.tracks[t.id]?.devices.find(x => x.id === d.id);
-      if (cur) send({ t: 'devOn', id: d.id, on: !cur.on });
-    });
+    pw.addEventListener('click', () => toggleDevice(d.id)); // on click: the slot column scrolls
     const nm = el('button', 'sn', esc(d.name));
     nm.addEventListener('click', () => { hooks.openDevice(d.id); hooks.openWindow?.(d.id); });
     s.append(pw, nm);
@@ -157,9 +156,9 @@ export function makeStrip(t: Track, ctx: Ctx, hooks: StripHooks): StripRef {
   const sends = el('div', 'sends');
   if (!isM && !isR) {
     t.sends.slice(0, prefs.sendKnobs).forEach((sp, i) => {
-      const k = el('div', 'knob', `<svg viewBox="0 0 36 36"><path class="kt" d="${ARC}"/><path class="ka" d="${ARC}" pathLength="100" stroke-dasharray="0 100"/><line class="kp" x1="18" y1="18" x2="18" y2="7"/></svg><span>${String.fromCharCode(65 + i)}</span>`);
+      const k = el('div', 'knob', `<svg viewBox="0 0 36 36"><path class="kt" d="${ARC}"/><path class="ka" d="${ARC}" pathLength="100" stroke-dasharray="0 100"/><line class="kp" x1="18" y1="18" x2="18" y2="7"/></svg><span>${sendLetter(i)}</span>`);
       k.style.setProperty('--rc', returnColor(i));
-      ariaSlider(k, `${t.name} send ${String.fromCharCode(65 + i)}`, true);
+      ariaSlider(k, `${t.name} send ${sendLetter(i)}`, true);
       attachDrag(k, { axis: 'y', len: () => 160, centerEl: k, paramId: () => store.tracks[t.id]?.sends[i]?.id, doubleTapDefault: true });
       r.knobs.push({ el: k, a: k.querySelector('.ka') as SVGPathElement, p: k.querySelector('.kp') as SVGLineElement, last: -1 });
       sends.appendChild(k);
@@ -176,10 +175,10 @@ export function makeStrip(t: Track, ctx: Ctx, hooks: StripHooks): StripRef {
   st.appendChild(pan);
 
   // fader
-  ariaSlider(r.fz.zone, `${t.name} ${sendMode ? `send ${sendLetter}` : 'volume'}`, true);
-  if (sendMode) r.fz.zone.appendChild(el('span', 'sl', sendLetter)); // which send the fader controls; the scale beside it is the send's
+  ariaSlider(r.fz.zone, `${t.name} ${sendMode ? `send ${sendL}` : 'volume'}`, true);
+  if (sendMode) r.fz.zone.appendChild(el('span', 'sl', sendL)); // which send the fader controls; the scale beside it is the send's
   attachDrag(r.fz.zone, {
-    axis: 'y', len: () => r.fz.travel, centerEl: r.fz.trk, doubleTapDefault: true,
+    axis: 'y', len: () => r.fz.travel, centerEl: r.fz.trk, capEl: r.fz.cap, doubleTapDefault: true,
     paramId: () => { const cur = store.tracks[t.id]; return cur ? faderParam(cur, ctx).id : null; },
   });
   st.append(r.fz.zone, r.val);
@@ -188,28 +187,39 @@ export function makeStrip(t: Track, ctx: Ctx, hooks: StripHooks): StripRef {
     // Dim sits where other strips have the activator; the line below says what it did
     r.dim = el('button', 'act dim', 'Dim') as HTMLButtonElement;
     r.dim.setAttribute('aria-label', 'Dim the main output');
-    r.dim.addEventListener('click', () => send({ t: 'dim' }));
+    onPress(r.dim, () => send({ t: 'dim' }));
     r.mnote = el('div', 'mst-note', 'Main out');
     st.append(r.dim, r.mnote);
   } else {
-    r.act = el('button', 'act', isR ? String.fromCharCode(65 + store.layout.returns.indexOf(t.id)) : String(store.layout.tracks.indexOf(t.id) + 1));
+    r.act = el('button', 'act', isR ? sendLetter(store.layout.returns.indexOf(t.id)) : String(store.layout.tracks.indexOf(t.id) + 1));
     r.act.setAttribute('aria-label', `Track activator ${t.name}`);
-    let downAt = -Infinity;
-    r.act.addEventListener('pointerdown', () => { downAt = performance.now(); });
-    r.act.addEventListener('click', () => {
-      const cur = store.tracks[t.id];
-      if (!cur) return;
-      if (prefs.holdActivator && !cur.mute && performance.now() - downAt < HOLD_MS) {
-        toast('Hold the activator to switch the track off');
+    // acts on press; with "hold to switch off" in Settings, switching off waits for a long press instead
+    let holdTimer = 0;
+    const act = r.act;
+    act.addEventListener('pointerdown', e => {
+      if (e.button !== 0 || !store.tracks[t.id]) return;
+      if (prefs.holdActivator && !trackFlag(t.id, 'mute')) {
+        try { act.setPointerCapture(e.pointerId); } catch { /* gone */ } // a release beside the button still lets go
+        clearTimeout(holdTimer);
+        holdTimer = window.setTimeout(() => { holdTimer = 0; toggleTrack(t.id, 'mute'); }, HOLD_MS);
         return;
       }
-      send({ t: 'track', id: t.id, prop: 'mute', v: !cur.mute });
+      toggleTrack(t.id, 'mute');
     });
+    const cancelHold = (hint: boolean) => {
+      if (!holdTimer) return;
+      clearTimeout(holdTimer);
+      holdTimer = 0;
+      if (hint) toast('Hold the activator to switch the track off');
+    };
+    act.addEventListener('pointerup', () => cancelHold(true));
+    act.addEventListener('pointercancel', () => cancelHold(false));
+    act.addEventListener('click', e => { if (e.detail === 0) toggleTrack(t.id, 'mute'); });
     st.appendChild(r.act);
     const sa = el('div', 'sa');
     r.so = el('button', 'solo', 'S');
     r.so.setAttribute('aria-label', `Solo ${t.name}`);
-    r.so.addEventListener('click', () => { const cur = store.tracks[t.id]; if (cur) send({ t: 'track', id: t.id, prop: 'solo', v: !cur.solo }); });
+    onPress(r.so, () => toggleTrack(t.id, 'solo'));
     r.ar = el('button', 'arm', IC.armc);
     r.ar.setAttribute('aria-label', `Arm ${t.name}`);
     if (t.arm === null && hooks.fold) {
@@ -224,7 +234,7 @@ export function makeStrip(t: Track, ctx: Ctx, hooks: StripHooks): StripRef {
       r.ar.setAttribute('aria-expanded', String(!t.folded));
       r.ar.addEventListener('click', () => fold(t.id));
     } else if (t.arm === null) { r.ar.disabled = true; r.ar.classList.add('blank'); r.ar.innerHTML = ''; }
-    else r.ar.addEventListener('click', () => { const cur = store.tracks[t.id]; if (cur) send({ t: 'track', id: t.id, prop: 'arm', v: !cur.arm }); });
+    else onPress(r.ar, () => toggleTrack(t.id, 'arm'));
     sa.append(r.so, r.ar);
     st.appendChild(sa);
   }
@@ -265,7 +275,7 @@ export function drawStrip(r: StripRef, writing: boolean): void {
   const p = faderParam(t, r.ctx);
   const fn = norm(p, displayValue(p));
   placeCap(r.fz, fn);
-  setText(r, 'val', r.val, prefs.density === 'narrow' && !r.el.closest('.mst') ? pretty(p.s).replace(/ dB$/, '') : pretty(p.s));
+  setText(r, 'val', r.val, prefs.density === 'narrow' && !r.inMst ? pretty(p.s).replace(/ dB$/, '') : pretty(p.s));
   setAria(r, 'fzA', r.fz.zone, fn, pretty(p.s));
   setClass(r, 'led', r.fz.led, `led a${p.a}`);
   const held = isHeld(p.id);
@@ -298,16 +308,19 @@ export function drawStrip(r: StripRef, writing: boolean): void {
     setPressed(r, 'dimP', r.dim, store.dim);
     setText(r, 'mnote', r.mnote, store.dim ? `Dimmed −${store.dimDb} dB` : 'Main out');
   }
-  if (r.act) { setClass(r, 'act', r.act, t.mute ? 'act' : 'act on'); setPressed(r, 'actP', r.act, !t.mute); }
-  if (r.so) { setClass(r, 'so', r.so, `solo${t.solo ? ' on' : ''}`); setPressed(r, 'soP', r.so, Boolean(t.solo)); }
-  if (r.ar && t.arm !== null) { setClass(r, 'ar', r.ar, `arm${t.arm ? ' on' : ''}`); setPressed(r, 'arP', r.ar, Boolean(t.arm)); }
+  if (r.act) { const mute = trackFlag(t.id, 'mute'); setClass(r, 'act', r.act, mute ? 'act' : 'act on'); setPressed(r, 'actP', r.act, !mute); }
+  if (r.so) { const solo = trackFlag(t.id, 'solo'); setClass(r, 'so', r.so, `solo${solo ? ' on' : ''}`); setPressed(r, 'soP', r.so, solo); }
+  if (r.ar && t.arm !== null) { const arm = trackFlag(t.id, 'arm'); setClass(r, 'ar', r.ar, `arm${arm ? ' on' : ''}`); setPressed(r, 'arP', r.ar, arm); }
   setClass(r, 'nm', r.nm, `name${r.ctx === 'lane' && ui.sel === t.id && ui.view === 'track' ? ' sel' : ''}`);
+  const cur = r.ctx === 'lane' && store.selTrack === t.id; // selected in Live: the whole strip lighter, as in Live
+  if (r.cache.cur !== cur) { r.el.classList.toggle('cur', cur); r.cache.cur = cur; }
 
   for (const s of r.slots) {
     const d = t.devices.find(x => x.id === s.did);
     if (!d) continue;
-    setClass(r, `s${s.did}`, s.el, `slot ${d.on ? 'on' : 'off'}${selectedDevice === d.id ? ' sel' : ''}`);
-    setPressed(r, `p${s.did}`, s.el.firstElementChild as Element, d.on);
+    const on = deviceOn(d.id, d.on);
+    setClass(r, `s${s.did}`, s.el, `slot ${on ? 'on' : 'off'}${selectedDevice === d.id ? ' sel' : ''}`);
+    setPressed(r, `p${s.did}`, s.el.firstElementChild as Element, on);
   }
 
   const m = meters.get(t.id);

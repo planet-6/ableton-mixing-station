@@ -1,4 +1,4 @@
-package si.gregor.devicepages
+package si.gregor.mixingstation
 
 import android.annotation.SuppressLint
 import android.app.Activity

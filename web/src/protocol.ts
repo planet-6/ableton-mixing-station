@@ -125,7 +125,7 @@ export interface RecentParam {
   name: string;
 }
 
-/** A named write set: pinned parameters ridden together, stored in the Live set by names
+/** A named write set (a tab in the Automation layer): parameters ridden together, stored in the Live set by names
  *  ([track, device, parameter]) so it survives restarts. */
 export interface WriteSet {
   name: string;
@@ -154,6 +154,7 @@ export interface Snapshot {
   sets: WriteSet[];
   latched: string[];
   dim: boolean;
+  selTrack: string | null;  // the track selected in Live
 }
 
 export type ToTablet =
@@ -167,6 +168,7 @@ export type ToTablet =
   | { t: 'm'; v: Record<string, [number, number]> }
   | { t: 'pos'; b: number }
   | { t: 'sel'; sel: Selected }
+  | { t: 'selTrack'; id: string | null }   // the track selected in Live
   | { t: 'dparams'; dev: string; list: { id: string; name: string }[] }
   | { t: 'dev'; dev: DevicePage }
   | { t: 'devGone'; id: string }
@@ -177,7 +179,7 @@ export type ToTablet =
   | { t: 'sets'; sets: WriteSet[] }
   | { t: 'dim'; on: boolean; db: number }  // the main volume is dimmed by db for listening
   | { t: 'latched'; ids: string[] }  // parameters still writing after release (Latch)
-  | { t: 'pong'; ts: number };
+  | { t: 'pong'; ts: number; live?: LatencyStats | null; echo?: LatencyStats | null }; // bridge's measurements (latency.ts)
 
 export type TransportAction =
   | 'play' | 'stop' | 'rec' | 'overdub' | 'autoArm' | 'reenable' | 'loop' | 'metro' | 'undo' | 'redo';
@@ -189,6 +191,10 @@ export type ToBridge =
   | { t: 'default'; id: string }
   | { t: 'track'; id: string; prop: 'mute' | 'solo' | 'arm' | 'fold'; v: boolean }  // fold: a group's fold state in Live
   | { t: 'devOn'; id: string; on: boolean }
+  | { t: 'selectTrack'; id: string }               // selects the track in Live
+  | { t: 'returnAdd'; name: string }               // a new return track at the end, named (Live's name when empty)
+  | { t: 'returnName'; id: string; name: string }
+  | { t: 'returnDel'; id: string }                 // deletes the return and every send to it (Live can undo it)
   | { t: 'devOpen'; id: string }
   | { t: 'dparams'; id: string }
   | { t: 'page'; id: string | null }  // the device this tablet shows on its device page (null: none)
@@ -203,3 +209,8 @@ export type ToBridge =
   | { t: 'ping'; ts: number };
 
 export const PORT = 8810;
+
+/** Recent latency samples in ms: median, 95th percentile, how many. */
+export interface LatencyStats { med: number; p95: number; n: number }
+/** Live's return tracks run from A to L. */
+export const MAX_RETURNS = 12;

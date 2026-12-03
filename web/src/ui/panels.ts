@@ -1,11 +1,12 @@
 // Overlays: value bubbles above fingers, toasts, the offline notice, the history drawer, the layer editor and settings.
 import { IC } from '../icons.ts';
 import { forEachGrab, setBubble } from '../drag.ts';
-import { send } from '../net.ts';
-import { el, esc, pretty } from '../format.ts';
+import { latency, send, setPingFast } from '../net.ts';
+import { el, esc, pretty, sendLetter } from '../format.ts';
 import { param, store } from '../store.ts';
 import { DENSITIES, prefs, savePrefs, SEND_KNOBS, SLOT_ROWS } from '../prefs.ts';
-import type { HistoryEntry, Layer } from '../protocol.ts';
+import type { HistoryEntry, Layer, LatencyStats } from '../protocol.ts';
+import { MAX_RETURNS } from '../protocol.ts';
 import { CUSTOM_LAYER, ui } from './state.ts';
 
 const app = document.getElementById('app') as HTMLElement;
@@ -56,7 +57,7 @@ export function renderOffline(): void {
   offEl.innerHTML = bridgeDown
     ? '<b>No connection to the bridge</b><p>Controls are locked so nothing is sent while offline. Reconnecting automatically. Check that the bridge is running on the computer and that the USB cable or Wireless debugging is connected.</p>'
     : liveDown
-      ? '<b>Live is not connected</b><p>The bridge is running but Live does not answer. Open Live and choose DevicePages as a Control Surface in Settings, Link, Tempo &amp; MIDI.</p>'
+      ? '<b>Live is not connected</b><p>The bridge is running but Live does not answer. Open Live and choose Mixing Station as a Control Surface in Settings, Link, Tempo &amp; MIDI.</p>'
       : '<b>Loading the set</b><p>Reading tracks and devices from Live.</p>';
 }
 
@@ -103,6 +104,56 @@ export function openSheet(title: string): { sheet: HTMLElement; close: () => voi
   sheet.querySelector('.drh > button')?.addEventListener('click', close);
   app.appendChild(sheet);
   return { sheet, close };
+}
+
+/** Adds a return track (existing null) or renames or deletes one. Delete asks once more inside the sheet. */
+export function openReturnSheet(existing: string | null): void {
+  const t = existing ? store.tracks[existing] : undefined;
+  if (existing && !t) return;
+  const count = store.layout.returns.length;
+  const letter = sendLetter(t ? store.layout.returns.indexOf(t.id) : count);
+  const { sheet, close } = openSheet(`<input aria-label="Return name" maxlength="40" placeholder="${letter}-Reverb" value="${esc(t?.name ?? '')}">`);
+  sheet.insertAdjacentHTML('beforeend', `<p class="err" role="alert" hidden></p><p class="note">${t
+    ? `Return ${letter}. Deleting it also deletes every track's send ${letter}; Undo in Live brings both back.`
+    : `Adds return ${letter} at the end, with a send ${letter} on every track. Empty name: Live names it.`}</p><div class="acts"></div>`);
+  const input = sheet.querySelector('input') as HTMLInputElement;
+  input.addEventListener('pointerdown', e => e.stopPropagation());
+  const err = sheet.querySelector('.err') as HTMLElement;
+  const fail = (text: string) => { err.textContent = text; err.hidden = false; };
+  const acts = sheet.querySelector('.acts') as HTMLElement;
+  if (!t && count >= MAX_RETURNS) { fail(`Live allows ${MAX_RETURNS} return tracks (A to L). Delete one first.`); return; }
+  if (t) {
+    let armedDelete = false;
+    const del = el('button', 'bk', 'Delete return');
+    del.addEventListener('click', () => {
+      if (!armedDelete) {
+        armedDelete = true;
+        del.textContent = `Delete ${t.name} and its sends`;
+        del.classList.add('danger');
+        return;
+      }
+      send({ t: 'returnDel', id: t.id });
+      close();
+    });
+    acts.appendChild(del);
+  }
+  const save = el('button', 'bk on', t ? 'Rename' : 'Add return');
+  const commit = () => {
+    const name = input.value.trim();
+    if (t) {
+      if (!name) { fail('Type a name for the return.'); return; }
+      if (name !== t.name) send({ t: 'returnName', id: t.id, name });
+    } else {
+      send({ t: 'returnAdd', name });
+      toast(`Adding return ${letter}${name ? ` ${name}` : ''}`);
+    }
+    close();
+  };
+  save.addEventListener('click', commit);
+  input.addEventListener('keydown', e => { if (e.key === 'Enter') commit(); });
+  input.addEventListener('input', () => { err.hidden = true; });
+  acts.appendChild(save);
+  if (!t) input.focus();
 }
 
 const BUILT_IN = ['tracks', 'groups', 'returns'];
@@ -198,7 +249,8 @@ export function openSettings(): void {
     SEND_KNOBS, n => String(n), () => prefs.sendKnobs, n => { prefs.sendKnobs = n; });
   choice('Automation writing', 'Touch writes while your finger is down. Latch keeps writing the last value after you let go, until Stop or the end of the loop.',
     ['touch', 'latch'] as const, v => (v === 'touch' ? 'Touch' : 'Latch'), () => (prefs.latch ? 'latch' : 'touch'), v => { prefs.latch = v === 'latch'; });
-  const opts: { key: 'doubleTap' | 'holdActivator'; name: string; note: string }[] = [
+  const opts: { key: 'doubleTap' | 'holdActivator' | 'fineOffCap'; name: string; note: string }[] = [
+    { key: 'fineOffCap', name: 'Fine moves beside the cap', note: 'Grab a fader anywhere but its cap and it moves at a quarter of the speed. Grab the cap for full speed.' },
     { key: 'doubleTap', name: 'Double tap resets to default', note: 'Double tap a fader, knob or pan to return it to Live’s default value.' },
     { key: 'holdActivator', name: 'Hold to switch a track off', note: 'The activator switches a track off only after a long press. Switching it back on stays a tap.' },
   ];
@@ -212,4 +264,40 @@ export function openSettings(): void {
   }
   sheet.appendChild(list);
   sheet.appendChild(el('p', 'note', `Settings are kept on this tablet. The bridge runs at ${esc(location.host)}.`));
+  list.prepend(latencyBlock(sheet));
+}
+
+/** Settings > Latency: measured while the sheet is open (pings four times a second meanwhile). Each value is the
+ *  median of the recent samples, with the slowest 5 % under it; good, so-so and slow get their own color. */
+function latencyBlock(sheet: HTMLElement): HTMLElement {
+  const box = el('div', 'lat');
+  box.appendChild(el('b', 'lath', 'Latency'));
+  const rows: { name: string; note: string; ok: number; slow: number; get: () => { s: LatencyStats | null; extra?: string } }[] = [
+    { name: 'This screen ↔ bridge', note: 'Over the USB cable a few ms. High or uneven: Wi-Fi debugging, use the cable.', ok: 6, slow: 15,
+      get: () => ({ s: latency.ws.stats() }) },
+    { name: 'Bridge ↔ Live', note: 'The Remote Script answering. High: Live is busy drawing; close plugin windows.', ok: 6, slow: 12,
+      get: () => ({ s: latency.live }) },
+    { name: 'Fader → Live → this screen', note: 'Move a fader to measure. What you hear also waits for Live’s audio buffer (Live: Settings > Audio).', ok: 12, slow: 25,
+      get: () => ({ s: latency.echo.samples.stats(), extra: latency.liveEcho ? `Live alone ${latency.liveEcho.med} ms` : '' }) },
+  ];
+  const cells = rows.map(r => {
+    const row = el('div', 'opt', `<span><b>${r.name}</b><small>${r.note}</small></span><i class="latv"><em>…</em><small></small></i>`);
+    box.appendChild(row);
+    return { r, v: row.querySelector('em') as HTMLElement, sub: row.querySelector('.latv small') as HTMLElement, i: row.querySelector('.latv') as HTMLElement };
+  });
+  const draw = () => {
+    for (const c of cells) {
+      const { s, extra } = c.r.get();
+      c.v.textContent = s ? `${s.med} ms` : '…';
+      c.sub.textContent = s ? [`95 %: ${s.p95}`, extra].filter(Boolean).join(' · ') : extra ?? '';
+      c.i.className = `latv${!s ? '' : s.med <= c.r.ok ? ' ok' : s.med <= c.r.slow ? ' so' : ' slow'}`;
+    }
+  };
+  setPingFast(true);
+  draw();
+  const timer = window.setInterval(() => {
+    if (!sheet.isConnected) { clearInterval(timer); setPingFast(false); return; }
+    draw();
+  }, 250);
+  return box;
 }

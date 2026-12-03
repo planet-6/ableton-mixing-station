@@ -1,6 +1,6 @@
 // Track workspace: the track's strip, a list with Automation and the track's devices, and one panel on the right that
 // shows either the Automation faders (parameters pinned from any device, ridden together) or the chosen device's page.
-// Pinned parameters of every track also form the Write set layer.
+// Automated and pinned parameters of every track also form the Automation layer.
 import { IC } from '../icons.ts';
 import { send } from '../net.ts';
 import { el, esc } from '../format.ts';
@@ -9,11 +9,12 @@ import type { Track } from '../protocol.ts';
 import { ui } from './state.ts';
 import { makeStrip, selectedDevice } from './strip.ts';
 import type { StripRef } from './strip.ts';
-import { toast } from './panels.ts';
+import { openReturnSheet, toast } from './panels.ts';
 import { buildDevicePanel, devicePanelSignature, drawDevicePanel } from './devicepage.ts';
 import { drawParamFaders, makeParamFader } from './paramfaders.ts';
 import type { ParamFaderRef } from './paramfaders.ts';
 import { drawStatus, makeStatus } from './writing.ts';
+import { deviceOn, toggleDevice } from '../press.ts';
 
 export interface WorkspaceHooks {
   openDevice: (did: string) => void;
@@ -21,6 +22,8 @@ export interface WorkspaceHooks {
   showAutomation: () => void;
   closeTrack: () => void;
   rebuild: () => void;
+  /** The workspace strip's name: a double tap closes the track view. */
+  nameBand: (nm: HTMLElement, tid: string) => void;
 }
 
 let faders: ParamFaderRef[] = [];
@@ -50,11 +53,17 @@ export function buildTrackView(strips: StripRef[], hooks: WorkspaceHooks): HTMLE
   const back = el('button', 'tb tw', `${IC.back}<span>Mixer</span>`);
   back.addEventListener('click', hooks.closeTrack);
   status = makeStatus();
-  hd.append(back, el('div', 'tvt', `<i style="background:${t.color}"></i><b>${esc(t.name)}</b><span>${KIND_LABEL[t.kind]}</span>`), status);
+  hd.append(back, el('div', 'tvt', `<i style="background:${t.color}"></i><b>${esc(t.name)}</b><span>${KIND_LABEL[t.kind]}</span>`));
+  if (t.kind === 'return') {
+    const edit = el('button', 'tb tw', `${IC.edit}<span>Rename or delete</span>`);
+    edit.addEventListener('click', () => openReturnSheet(t.id));
+    hd.appendChild(edit);
+  }
+  hd.appendChild(status);
   tv.appendChild(hd);
 
   const c1 = el('div', 'tvc');
-  const sr = makeStrip(t, 'track', { openTrack: () => {}, openDevice: hooks.openDevice, openWindow: hooks.openWindow });
+  const sr = makeStrip(t, 'track', { openTrack: () => {}, openDevice: hooks.openDevice, openWindow: hooks.openWindow, nameBand: hooks.nameBand });
   strips.push(sr);
   c1.appendChild(sr.el);
   tv.appendChild(c1);
@@ -71,10 +80,7 @@ export function buildTrackView(strips: StripRef[], hooks: WorkspaceHooks): HTMLE
     const row = el('div', 'dv');
     const pw = el('button', 'pw', IC.power);
     pw.setAttribute('aria-label', `Turn ${d.name} on or off`);
-    pw.addEventListener('click', () => {
-      const cur = store.tracks[t.id]?.devices.find(x => x.id === d.id);
-      if (cur) send({ t: 'devOn', id: d.id, on: !cur.on });
-    });
+    pw.addEventListener('click', () => toggleDevice(d.id)); // on click: the device list scrolls
     const nb = el('button', 'dn', `<b>${esc(d.name)}</b><small>${devKind(d.k)}</small>`);
     nb.addEventListener('click', () => hooks.openDevice(d.id));
     row.append(pw, nb);
@@ -94,7 +100,7 @@ export function buildTrackView(strips: StripRef[], hooks: WorkspaceHooks): HTMLE
 }
 
 function automationPanel(t: Track, c3: HTMLElement, hooks: WorkspaceHooks): void {
-  const ph = el('div', 'tvph', `<div><b>Automation on ${esc(t.name)}</b><span>Ride several at once; each writes while touched. Pinned parameters are also in the Write set.</span></div>`);
+  const ph = el('div', 'tvph', `<div><b>Automation on ${esc(t.name)}</b><span>Ride several at once; each writes while touched. All tracks together are in the Automation layer.</span></div>`);
   const add = el('button', `bk${ui.picker ? ' on' : ' ic'}`, ui.picker ? 'Done' : `${IC.plus}<span>Parameter</span>`);
   add.addEventListener('click', () => { ui.picker = !ui.picker; ui.pickerDev = null; hooks.rebuild(); });
   ph.appendChild(add);
@@ -179,7 +185,8 @@ export function drawTrackView(): void {
   for (const row of rows) {
     const d = t.devices.find(x => x.id === row.did);
     if (!d) continue;
-    const cls = `dv ${d.on ? 'on' : 'off'}${ui.dev === d.id ? ' sel' : ''}${selectedDevice === d.id && ui.dev !== d.id ? ' live' : ''}`;
-    if (row.el.className !== cls) { row.el.className = cls; row.el.firstElementChild?.setAttribute('aria-pressed', String(d.on)); }
+    const on = deviceOn(d.id, d.on);
+    const cls = `dv ${on ? 'on' : 'off'}${ui.dev === d.id ? ' sel' : ''}${selectedDevice === d.id && ui.dev !== d.id ? ' live' : ''}`;
+    if (row.el.className !== cls) { row.el.className = cls; row.el.firstElementChild?.setAttribute('aria-pressed', String(on)); }
   }
 }

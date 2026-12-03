@@ -4,7 +4,7 @@
     <application
         android:label="Mixing Station"
         android:icon="@android:drawable/ic_media_play"
-        android:theme="@style/Theme.DevicePages"
+        android:theme="@style/Theme.MixingStation"
         android:networkSecurityConfig="@xml/network_security_config"
         android:hardwareAccelerated="true">
         <activity

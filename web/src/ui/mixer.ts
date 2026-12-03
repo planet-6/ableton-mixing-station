@@ -3,16 +3,17 @@
 import { activeDrags } from '../drag.ts';
 import { IC } from '../icons.ts';
 import { send } from '../net.ts';
-import { el, esc, textOn } from '../format.ts';
+import { el, esc, sendLetter, textOn } from '../format.ts';
 import { returnColor, store } from '../store.ts';
-import { DENSITIES, prefs } from '../prefs.ts';
+import { DENSITIES, PREFS_EVENT, prefs } from '../prefs.ts';
 import type { Track } from '../protocol.ts';
 import { CUSTOM_LAYER, WRITE_LAYER, ui } from './state.ts';
 import { drawStrip, makeStrip, setSelectedDevice } from './strip.ts';
 import type { StripRef } from './strip.ts';
 import { buildTrackView, drawTrackView, trackViewSignature } from './trackview.ts';
-import { buildWriteLayer, drawWriteLayer, writeLayerSignature } from './writelayer.ts';
-import { openLayerSheet, toast } from './panels.ts';
+import { buildWriteLayer, countShown, drawWriteLayer, writeLayerSignature } from './writelayer.ts';
+import { openLayerSheet, openReturnSheet, toast } from './panels.ts';
+import { nameDoubleTap, selectTrack } from '../press.ts';
 
 const bank = document.getElementById('bank') as HTMLElement;
 const lane = document.getElementById('lane') as HTMLElement;
@@ -206,11 +207,21 @@ function attachNameBand(nm: HTMLElement, tid: string): void {
   const up = (e: PointerEvent) => {
     if (!g || e.pointerId !== g.id) return;
     const was = g; g = null;
-    if (!was.moving && e.type === 'pointerup') openTrack(tid);
+    if (was.moving || e.type !== 'pointerup') return;
+    // a tap selects the track (here and in Live); a double tap opens it, and a double tap in the track view closes it
+    if (nameDoubleTap(tid)) openTrack(tid); else selectTrack(tid);
   };
   nm.addEventListener('pointerup', up);
   nm.addEventListener('pointercancel', up);
   nm.addEventListener('lostpointercapture', up);
+}
+
+/** The track view's own strip: a double tap on its name closes the track view, like the one that opened it. */
+function attachTrackViewName(nm: HTMLElement, tid: string): void {
+  nm.addEventListener('pointerup', e => {
+    if (e.button !== 0) return;
+    if (nameDoubleTap(tid)) closeTrack();
+  });
 }
 
 // ------------------------------------------------------------------ build
@@ -231,7 +242,7 @@ function buildLane(): void {
   if (master) { const r = makeStrip(master, 'lane', hooks); strips.push(r); mst.appendChild(r.el); }
 
   if (ui.view === 'track') {
-    const tv = buildTrackView(strips, { openDevice, openWindow, closeTrack, rebuild: () => requestRebuild(true),
+    const tv = buildTrackView(strips, { openDevice, openWindow, closeTrack, nameBand: attachTrackViewName, rebuild: () => requestRebuild(true),
       showAutomation: () => { if (ui.sel) showPanel(ui.sel, null); } });
     if (tv) lane.appendChild(tv);
     buildNav();
@@ -267,8 +278,14 @@ function buildLane(): void {
       open.push({ id: t.id, box });
     } else holder.appendChild(r.el);
   }
-  if (!list.length) {
-    const msg = ui.layer === 'groups' ? 'This set has no groups.' : ui.layer === 'returns' ? 'This set has no return tracks.' : 'No tracks in this layer.';
+  if (ui.layer === 'returns') {
+    // a tile after the last return: adds one (Live allows A to L)
+    const add = el('button', 'addret', `${IC.plus}<span>Return</span>`);
+    add.setAttribute('aria-label', 'Add a return track');
+    add.addEventListener('click', () => openReturnSheet(null));
+    rail.appendChild(add);
+  } else if (!list.length) {
+    const msg = ui.layer === 'groups' ? 'This set has no groups.' : 'No tracks in this layer.';
     lane.appendChild(el('div', 'empty-lane', msg));
   }
   clampScroll();
@@ -326,18 +343,21 @@ function attachNav(nav: HTMLElement): void {
 // ------------------------------------------------------------------ layer bar
 /** A send selector: Live's return letter on the return's color; names only when they fit (3 returns or fewer) or for the chosen one. */
 const sendButton = (compact: boolean) => (r: Track, i: number): string => {
-  const letter = String.fromCharCode(65 + i);
+  const letter = sendLetter(i);
   const on = ui.view === 'sends' && ui.send === i;
   const name = r.name.replace(new RegExp(`^${letter}[-\\s]+`), ''); // Live names returns "A-Reverb"
   const label = !compact || on ? `<span>${esc(name)}</span>` : '';
   return `<button class="sb${on ? ' on' : ''}${label ? '' : ' sq'}" data-s="${i}" aria-pressed="${on}" aria-label="Send ${letter}, ${esc(r.name)}, on faders" style="--rc:${r.color};--rct:${textOn(r.color)}"><b>${letter}</b>${label}</button>`;
 };
 
-export function buildBank(): void {
+let bankHtml = '';
+/** The layer bar; rebuilt only when what it shows changed (every track change from Live calls this, and a rebuild
+ *  measures every strip for the navigator). */
+export function buildBank(force = false): void {
   const returns = store.layout.returns.map(id => store.tracks[id]).filter((t): t is Track => Boolean(t));
-  const pinned = Object.values(store.tracks).reduce((n, t) => n + t.params.filter(p => p.pin).length, 0);
+  const automation = countShown();
   const layers = [{ id: 'tracks', label: 'Tracks' }, { id: 'groups', label: 'Groups' }, { id: 'returns', label: 'Returns' },
-    { id: WRITE_LAYER, label: `Write set${pinned ? ` ${pinned}` : ''}` },
+    { id: WRITE_LAYER, label: `Automation${automation ? ` ${automation}` : ''}` },
     ...store.layers.map(l => ({ id: CUSTOM_LAYER + l.name, label: l.name }))];
   const layerButton = (b: { id: string; label: string }): string => {
     const on = ui.layer === b.id && ui.view !== 'track';
@@ -345,10 +365,13 @@ export function buildBank(): void {
     const edit = on && b.id.startsWith(CUSTOM_LAYER);
     return `<button class="bk${on ? ' on' : ''}${edit ? ' ed' : ''}" data-b="${esc(b.id)}" aria-pressed="${on}"${edit ? ` aria-label="Edit layer ${esc(b.label)}"` : ''}${b.id === 'returns' && ui.view === 'sends' ? ' disabled' : ''}><span>${esc(b.label)}</span>${edit ? IC.edit : ''}</button>`;
   };
-  bank.innerHTML = `
+  const html = `
     <div class="banks">${layers.map(layerButton).join('')}<button class="bk add" data-b="+">${IC.plus}<span>Layer</span></button></div>
     <div class="nav" aria-label="Channel navigator"><div class="navvp"></div></div>
     <div class="sendsel"><span class="lbl">Sends on faders</span>${returns.map(sendButton(returns.length > 3)).join('')}</div>`;
+  if (!force && html === bankHtml) return;
+  bankHtml = html;
+  bank.innerHTML = html;
   bank.querySelectorAll<HTMLButtonElement>('[data-b]').forEach(b => b.addEventListener('click', () => {
     const id = b.dataset.b ?? 'tracks';
     if (id === '+') { openLayerSheet(null); return; }
@@ -356,7 +379,7 @@ export function buildBank(): void {
     ui.layer = id;
     ui.scroll = 0;
     leaveDetail();
-    if (id === WRITE_LAYER && ui.view === 'sends') ui.view = 'mixer'; // the write set shows parameters, not sends
+    if (id === WRITE_LAYER && ui.view === 'sends') ui.view = 'mixer'; // the Automation layer shows parameters, not sends
     requestRebuild(true);
     buildBank();
   }));
@@ -365,7 +388,7 @@ export function buildBank(): void {
     leaveDetail();
     if (ui.view === 'sends' && ui.send === i) ui.view = 'mixer';
     else {
-      ui.view = 'sends'; ui.send = i;
+      ui.view = 'sends'; ui.send = i; ui.sendRet = store.layout.returns[i] ?? '';
       if (ui.layer === 'returns' || ui.layer === WRITE_LAYER) ui.layer = 'tracks';
       toast(`Faders now control the send to ${store.tracks[store.layout.returns[i]]?.name ?? 'the return'}`);
     }
@@ -374,6 +397,19 @@ export function buildBank(): void {
   }));
   attachNav(bank.querySelector('.nav') as HTMLElement);
   buildNav();
+}
+
+/** Scrolls the lane so a track selected in Live is on screen (not under a finger, not in the track view). */
+export function revealTrack(tid: string): void {
+  if (!rail || ui.view === 'track' || activeDrags() > 0) return;
+  const node = rail.querySelector<HTMLElement>(`.strip[data-id="${CSS.escape(tid)}"]`);
+  if (!node) return;
+  const left = node.getBoundingClientRect().left - rail.getBoundingClientRect().left;
+  const width = node.offsetWidth, view = lane.clientWidth;
+  if (left >= ui.scroll && left + width <= ui.scroll + view) return;
+  ui.scroll = left < ui.scroll ? left - width : left + 2 * width - view;
+  clampScroll();
+  applyScroll();
 }
 
 // ------------------------------------------------------------------ per frame
@@ -386,8 +422,8 @@ export function drawMixer(): void {
   else if (ui.layer === WRITE_LAYER && !rail) drawWriteLayer();
 }
 
-window.addEventListener('resize', () => { requestRebuild(true); buildBank(); });
-window.addEventListener('device-pages-prefs', () => { requestRebuild(true); buildBank(); });
+window.addEventListener('resize', () => { requestRebuild(true); buildBank(true); });
+window.addEventListener(PREFS_EVENT, () => { requestRebuild(true); buildBank(true); });
 lane.addEventListener('wheel', e => {
   const d = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.shiftKey ? e.deltaY : 0;
   if (!d || !rail) return;

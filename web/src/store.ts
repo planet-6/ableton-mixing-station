@@ -6,7 +6,7 @@ import type {
 import { setTaper } from './format.ts';
 
 export type Change = 'all' | 'structure' | 'track' | 'song' | 'history' | 'sel' | 'conn' | 'dparams' | 'layers' | 'toast' | 'dev'
-  | 'recent' | 'sets';
+  | 'recent' | 'sets' | 'auto' | 'seltrack';
 type Listener = (change: Change, detail?: string) => void;
 
 export const store = {
@@ -27,10 +27,12 @@ export const store = {
   latched: new Set<string>(),           // parameters still writing after release (Latch)
   dim: false,                           // main volume dimmed for listening (the bridge moved the fader)
   dimDb: 20,
+  selTrack: null as string | null,      // the track selected in Live (shown lighter, like Live's mixer)
 };
 
 const params = new Map<string, Param>();
 const devicesByOnParam = new Map<string, Device>();
+const devicesById = new Map<string, Device>();
 export const meters = new Map<string, [number, number]>();
 
 /** Values held by a finger (or just released) win over Live's echo for that parameter. */
@@ -50,11 +52,30 @@ export function displayValue(p: Param): number {
 }
 export const isHeld = (id: string): boolean => local.get(id)?.until === Infinity;
 
+/** Buttons (mute, solo, arm, device on) show the state they asked for until Live reports it, so a press lights at
+ *  once instead of after the round trip; if Live does not follow within EXPECT_MS, Live's own state shows again. */
+const EXPECT_MS = 400;
+const expected = new Map<string, { v: boolean; until: number }>();
+export const expectFlag = (id: string, prop: string, v: boolean): void => {
+  expected.set(`${id}:${prop}`, { v, until: performance.now() + EXPECT_MS });
+};
+/** Called for every button every frame: nothing pending is the usual case and costs no key string. */
+export function shownFlag(id: string, prop: string, live: boolean): boolean {
+  if (!expected.size) return live;
+  const key = `${id}:${prop}`;
+  const x = expected.get(key);
+  if (!x) return live;
+  if (x.v !== live && performance.now() < x.until) return x.v;
+  expected.delete(key);
+  return live;
+}
+
 export const param = (id: string | null | undefined): Param | undefined => (id ? params.get(id) : undefined);
+export const device = (id: string): Device | undefined => devicesById.get(id);
 
 function index(t: Track): void {
   for (const p of [t.vol, t.pan, ...t.sends, ...t.params]) params.set(p.id, p);
-  for (const d of t.devices) if (d.onP) devicesByOnParam.set(d.onP, d);
+  for (const d of t.devices) { devicesById.set(d.id, d); if (d.onP) devicesByOnParam.set(d.onP, d); }
 }
 
 const listeners = new Set<Listener>();
@@ -80,13 +101,14 @@ export function apply(msg: ToTablet): void {
       store.history = msg.history;
       store.layers = msg.layers ?? [];
       setTaper(msg.taper);
-      params.clear(); devicesByOnParam.clear();
+      params.clear(); devicesByOnParam.clear(); devicesById.clear();
       for (const t of Object.values(store.tracks)) index(t);
       store.devs = new Map(Object.entries(msg.devs ?? {}));
       store.recent = msg.recent ?? [];
       store.sets = msg.sets ?? [];
       store.latched = new Set(msg.latched ?? []);
       store.dim = Boolean(msg.dim);
+      store.selTrack = msg.selTrack ?? null;
       for (const d of store.devs.values()) for (const p of d.params) params.set(p.id, p);
       store.ready = true;
       emit('all');
@@ -119,7 +141,10 @@ export function apply(msg: ToTablet): void {
     }
     case 'a': {
       const p = params.get(msg.id);
-      if (p) p.a = msg.a;
+      if (!p) break;
+      const had = p.a !== 0;
+      p.a = msg.a;
+      if (had !== (msg.a !== 0)) emit('auto'); // automation appeared or was deleted: the Automation layer changes
       break;
     }
     case 'm':
@@ -140,6 +165,12 @@ export function apply(msg: ToTablet): void {
     case 'recent': store.recent = msg.list; emit('recent'); break;
     case 'sets': store.sets = msg.sets; emit('sets'); break;
     case 'latched': store.latched = new Set(msg.ids); break;
+    case 'selTrack': {
+      const changed = store.selTrack !== msg.id;
+      store.selTrack = msg.id;
+      if (changed) emit('seltrack', msg.id ?? undefined); // a change made in Live; a tap already showed its own
+      break;
+    }
     case 'dim': store.dim = msg.on; store.dimDb = msg.db; emit('song'); break;
     case 'pong': break;
   }

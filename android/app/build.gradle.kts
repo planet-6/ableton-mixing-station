@@ -4,9 +4,10 @@ plugins {
 }
 
 android {
-    namespace = "si.gregor.devicepages"
+    namespace = "si.gregor.mixingstation"
     compileSdk = 35
     defaultConfig {
+        // the id from before the rename: an update replaces the installed app and keeps its settings (localStorage)
         applicationId = "si.gregor.devicepages"
         minSdk = 30
         targetSdk = 35

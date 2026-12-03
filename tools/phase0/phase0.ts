@@ -1,4 +1,4 @@
-// Phase 0 probes against the DevicePages Remote Script. Usage: node tools/phase0/phase0.ts <command> [args]
+// Phase 0 probes against the Mixing Station Remote Script. Usage: node tools/phase0/phase0.ts <command> [args]
 import { LiveClient } from '../../bridge/src/live-client.ts';
 import type { OscArg } from '../../bridge/src/osc.ts';
 
@@ -221,7 +221,7 @@ await live.open();
 try {
   await live.request('/tm/ping', ['hello'], 1500);
 } catch {
-  console.error('No answer from Live on port 11030. Is DevicePages selected as a Control Surface in Live?');
+  console.error('No answer from Live on port 11030. Is Mixing Station selected as a Control Surface in Live?');
   live.close();
   process.exit(2);
 }

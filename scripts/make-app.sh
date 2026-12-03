@@ -1,6 +1,7 @@
 #!/bin/sh
-# Builds "Ableton Mixing Station.app" in the project folder: a Dock app that runs the bridge while it is open
-# (scripts/app/main.applescript). Run it again after moving the project folder or changing the app script.
+# Builds "Ableton Mixing Station.app" in the project folder: a small native app (scripts/app/MixingStation.swift) that
+# runs the bridge while it is open and shows the mixer in a window for a second screen. Needs Xcode or the Command
+# Line Tools (swiftc). Run it again after moving the project folder or changing the app's code.
 set -e
 cd "$(dirname "$0")/.."
 ROOT=$(pwd)
@@ -8,9 +9,7 @@ APP="$ROOT/Ableton Mixing Station.app"
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 
-sed "s|__ROOT__|$ROOT|" scripts/app/main.applescript > "$TMP/main.applescript"
-rm -rf "$APP"
-osacompile -s -o "$APP" "$TMP/main.applescript"   # -s: stay open, so the Dock shows it running
+xcrun swiftc -O -o "$TMP/MixingStation" scripts/app/MixingStation.swift
 
 # icon: scripts/app/icon.icns, made from icon.svg; it is rebuilt when rsvg-convert (brew install librsvg) is there
 if command -v rsvg-convert >/dev/null 2>&1; then
@@ -21,14 +20,36 @@ if command -v rsvg-convert >/dev/null 2>&1; then
   done
   iconutil -c icns "$TMP/icon.iconset" -o scripts/app/icon.icns
 fi
-cp scripts/app/icon.icns "$APP/Contents/Resources/applet.icns"
-rm -f "$APP/Contents/Resources/Assets.car"
+
+rm -rf "$APP"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+cp "$TMP/MixingStation" "$APP/Contents/MacOS/MixingStation"
+cp scripts/app/icon.icns "$APP/Contents/Resources/AppIcon.icns"
 
 PL="$APP/Contents/Info.plist"
-plutil -replace CFBundleName -string "Ableton Mixing Station" "$PL"
-plutil -replace CFBundleIdentifier -string "com.gregorkunc.abletonmixingstation" "$PL"
-plutil -remove CFBundleIconName "$PL" 2>/dev/null || true
+cat > "$PL" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key><string>Ableton Mixing Station</string>
+  <key>CFBundleDisplayName</key><string>Ableton Mixing Station</string>
+  <key>CFBundleIdentifier</key><string>com.gregorkunc.abletonmixingstation</string>
+  <key>CFBundleExecutable</key><string>MixingStation</string>
+  <key>CFBundleIconFile</key><string>AppIcon</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>1.0</string>
+  <key>CFBundleVersion</key><string>1</string>
+  <key>LSMinimumSystemVersion</key><string>13.0</string>
+  <key>NSHighResolutionCapable</key><true/>
+  <key>NSPrincipalClass</key><string>NSApplication</string>
+  <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
+  <key>MSProjectRoot</key><string></string>
+</dict>
+</plist>
+PLIST
+plutil -replace MSProjectRoot -string "$ROOT" "$PL"   # plutil escapes the path
 
-codesign --force --deep -s - "$APP"
+codesign --force -s - "$APP"
 touch "$APP"
 echo "Built $APP"

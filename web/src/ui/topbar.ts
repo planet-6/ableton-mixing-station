@@ -6,6 +6,10 @@ import { store } from '../store.ts';
 import type { TransportAction } from '../protocol.ts';
 import { ui } from './state.ts';
 import { openSettings, renderDrawer } from './panels.ts';
+import { onPress } from '../press.ts';
+
+/** Transport keys act when pressed, like Live's; Undo, Redo, Re-enable, Simplify and the panels wait for release. */
+const ON_PRESS = new Set(['play', 'stop', 'rec', 'overdub', 'autoArm', 'loop', 'metro']);
 
 const top = document.getElementById('top') as HTMLElement;
 let pos: HTMLElement, tempo: HTMLElement, sig: HTMLElement, conn: HTMLElement;
@@ -42,13 +46,14 @@ export function buildTop(): void {
   sig = top.querySelector('[data-k="sig"]') as HTMLElement;
   top.querySelectorAll<HTMLButtonElement>('[data-a]').forEach(b => {
     buttons[b.dataset.a as string] = b;
-    b.addEventListener('click', () => {
-      const a = b.dataset.a as string;
+    const a = b.dataset.a as string;
+    const run = () => {
       if (a === 'hist') { ui.drawer = !ui.drawer; renderDrawer(); return; }
       if (a === 'settings') { openSettings(); return; }
       if (a === 'simplify') { send({ t: 'simplify' }); return; }
       send({ t: 'transport', action: a as TransportAction });
-    });
+    };
+    if (ON_PRESS.has(a)) onPress(b, run); else b.addEventListener('click', run);
   });
 }
 

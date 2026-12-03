@@ -2,7 +2,7 @@
 // dynamics (transfer curves), time (reverb tail, echoes, effect lanes), shape (drive curve, LFO), stereo (width fan)
 // and a fader console. Live sends no audio to the tablet, so each graph draws the settings, from Live's own value
 // texts. Most graphs also move their family's main control when dragged.
-import { attachDrag } from '../drag.ts';
+import { attachDrag, MOVE_EVENT, SEND_MS } from '../drag.ts';
 import { send } from '../net.ts';
 import { clamp, denorm, el, esc, norm, pretty } from '../format.ts';
 import { displayValue, holdLocal, param, releaseLocal, store } from '../store.ts';
@@ -146,7 +146,7 @@ function eqPoint(n: number, label: string, bands: () => AnyBand[], box: HTMLElem
   const push = (force: boolean) => {
     if (!g) return;
     const now = performance.now();
-    if (!force && now - g.sent < 16) return;
+    if (!force && now - g.sent < SEND_MS) return;
     g.sent = now;
     const fp = param(g.f);
     if (fp) send({ t: 'move', id: g.f, v: denorm(fp, g.nf) });
@@ -163,7 +163,8 @@ function eqPoint(n: number, label: string, bands: () => AnyBand[], box: HTMLElem
     const gp = param(gn);
     g = { id: e.pointerId, x: e.clientX, y: e.clientY, moved: 0, f, gn: gp ? gn : null, nf: norm(fp, displayValue(fp)), ng: gp ? norm(gp, displayValue(gp)) : 0, touched: false, sent: 0 };
   });
-  pt.addEventListener('pointermove', e => {
+  pt.addEventListener(MOVE_EVENT, ev => {
+    const e = ev as PointerEvent;
     if (!g || e.pointerId !== g.id) return;
     const dx = e.clientX - g.x, dy = e.clientY - g.y;
     g.x = e.clientX; g.y = e.clientY;
@@ -557,7 +558,7 @@ function consoleViz(main: DeviceParam[], label: (p: DeviceParam) => string): Viz
     if (chip) col.appendChild(chip);
     else if (choices.some(c => faders.some(f => sameBase(f, c)))) col.appendChild(el('div', 'chip ph'));
     ariaSlider(fz.zone, label(p), true);
-    attachDrag(fz.zone, { axis: 'y', len: () => fz.travel, centerEl: fz.trk, paramId: () => p.id, doubleTapDefault: true });
+    attachDrag(fz.zone, { axis: 'y', len: () => fz.travel, centerEl: fz.trk, capEl: fz.cap, paramId: () => p.id, doubleTapDefault: true });
     row.appendChild(col);
     refs.push({ pid: p.id, fz, val, col, chip, last: '' });
   }

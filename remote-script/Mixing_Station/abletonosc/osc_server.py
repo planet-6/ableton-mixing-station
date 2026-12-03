@@ -6,13 +6,45 @@ from ..pythonosc.osc_message_builder import OscMessageBuilder, BuildError
 
 import re
 import errno
+import itertools
 import socket
 import logging
 import traceback
 
+# macOS refuses UDP datagrams over net.inet.udp.maxdgram (9216 bytes). A single text argument longer than PART_BYTES
+# travels as "/tm/part" messages (address, id, part, parts, text) in both directions; the receiver joins them and
+# handles the result as one message to that address. The bridge's LiveClient does the same.
+PART_BYTES = 8000
+PARTS_MAX = 256
+PART_ADDRESS = "/tm/part"
+
+
+def split_text(text: str, max_bytes: int = PART_BYTES):
+    """Pieces of at most max_bytes in UTF-8, never splitting a character."""
+    if text.isascii():
+        return [text[i:i + max_bytes] for i in range(0, len(text), max_bytes)]
+    pieces, cur, size = [], [], 0
+    for c in text:
+        n = len(c.encode("utf-8"))
+        if size + n > max_bytes:
+            pieces.append("".join(cur))
+            cur, size = [], 0
+        cur.append(c)
+        size += n
+    pieces.append("".join(cur))
+    return pieces
+
+
+class _Joined:
+    """A message rebuilt from parts, shaped like OscMessage for process_message."""
+    def __init__(self, address, params):
+        self.address = address
+        self.params = params
+
+
 class OSCServer:
     def __init__(self,
-                 local_addr: Tuple[str, int] = ('0.0.0.0', OSC_LISTEN_PORT),
+                 local_addr: Tuple[str, int] = ('127.0.0.1', OSC_LISTEN_PORT),
                  remote_addr: Tuple[str, int] = ('127.0.0.1', OSC_RESPONSE_PORT)):
         """
         Class that handles OSC server responsibilities, including support for sending
@@ -24,8 +56,8 @@ class OSCServer:
 
         Args:
             local_addr: Local address and port to listen on.
-                        By default, binds to the wildcard address 0.0.0.0, which means listening on
-                        every available local IPv4 interface (including 127.0.0.1).
+                        Mixing Station fork: 127.0.0.1 only (upstream listens on 0.0.0.0), so nobody else
+                        on the network can send Live commands; the bridge runs on the same Mac.
             remote_addr: Remote address to send replies to, by default. Can be overridden in send().
         """
 
@@ -37,8 +69,10 @@ class OSCServer:
         self._socket.setblocking(0)
         self._socket.bind(self._local_addr)
         self._callbacks = {}
+        self._part_ids = itertools.count(1)
+        self._joining = None  # (id, address, parts so far): one long message in flight at a time
 
-        self.logger = logging.getLogger("devicepages")
+        self.logger = logging.getLogger("mixingstation")
         self.logger.info("Starting OSC server (local %s, response port %d)",
                          str(self._local_addr), self._response_port)
 
@@ -72,6 +106,13 @@ class OSCServer:
             remote_addr: The remote address to send to, as a 2-tuple (hostname, port).
                          If None, uses the default remote address.
         """
+        if len(params) == 1 and isinstance(params[0], str) and len(params[0]) > PART_BYTES // 4 \
+                and len(params[0].encode("utf-8")) > PART_BYTES:
+            pieces = split_text(params[0])
+            pid = next(self._part_ids)
+            for i, piece in enumerate(pieces):
+                self.send(PART_ADDRESS, (address, pid, i, len(pieces), piece), remote_addr)
+            return
         msg_builder = OscMessageBuilder(address)
         for param in params:
             msg_builder.add_arg(param)
@@ -84,7 +125,22 @@ class OSCServer:
         except BuildError:
             self.logger.error("AbletonOSC: OSC build error: %s" % (traceback.format_exc()))
 
+    def _join_part(self, params, remote_addr):
+        address, pid, i, n, text = str(params[0]), int(params[1]), int(params[2]), int(params[3]), str(params[4])
+        if not 0 <= i < n <= PARTS_MAX:
+            return
+        if self._joining is None or self._joining[0] != pid or len(self._joining[2]) != n:
+            self._joining = (pid, address, [None] * n)  # an unfinished older one is dropped
+        got = self._joining[2]
+        got[i] = text
+        if all(x is not None for x in got):
+            self._joining = None
+            self.process_message(_Joined(address, ("".join(got),)), remote_addr)
+
     def process_message(self, message, remote_addr):
+        if message.address == PART_ADDRESS:
+            self._join_part(message.params, remote_addr)
+            return
         if message.address in self._callbacks:
             callback = self._callbacks[message.address]
             rv = callback(message.params)

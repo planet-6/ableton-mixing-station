@@ -3,6 +3,8 @@ import type { Param, Taper } from './protocol.ts';
 export const norm = (p: Param, v = p.v): number => (p.max === p.min ? 0 : (v - p.min) / (p.max - p.min));
 export const denorm = (p: Param, n: number): number => p.min + n * (p.max - p.min);
 export const clamp = (v: number, a = 0, b = 1): number => Math.max(a, Math.min(b, v));
+/** Live's letter for return i and its send: A, B, … */
+export const sendLetter = (i: number): string => String.fromCharCode(65 + i);
 
 /** "-12.0 dB" → -12, "-inf dB" → -Infinity, anything else → NaN */
 export function parseDb(s: string): number {

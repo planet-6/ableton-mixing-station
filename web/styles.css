@@ -1,4 +1,4 @@
-/* Device Pages: Live's flat gray world, console strips, color only where Live puts it. */
+/* Mixing Station: Live's flat gray world, console strips, color only where Live puts it. */
 /* Figtree: the closest free match to Live's UI typeface, Ableton Sans Small (see assets/fonts/README.md) */
 @font-face {
   font-family: 'Figtree';
@@ -11,7 +11,7 @@
   color-scheme: dark;
   /* gray scale (Live 12 dark) */
   --gutter: #1c1c1c; --panel: #2b2b2b; --strip: #363636; --ctrl: #474747; --ctrl-2: #5d5d5d;
-  --text: #d8d8d8; --dim: #a8a8a8; --line: #131313; --black: #050505; --cap: #c9c9c9; --sel: #5c6f82;
+  --strip-sel: #545454; --text: #d8d8d8; --dim: #a8a8a8; --line: #131313; --black: #050505; --cap: #c9c9c9; --sel: #5c6f82;
   /* states */
   --act: #ffb532; --solo: #5ab2ff; --arm: #ff4d4d; --play: #62d46c; --auto: #ff4040; --over: #9a9a9a;
   --m1: #4ccb5a; --m2: #dcd43c; --m3: #ff4d4d;
@@ -86,6 +86,10 @@ svg { display: block; }
 .lane { position: relative; flex: 1; overflow: hidden; min-width: 0; background: var(--panel); }
 .rail { position: absolute; top: 0; left: 0; bottom: var(--gband, 5px); display: flex; gap: var(--sgap); padding: 0 var(--sgap); will-change: transform; }
 .mst { width: 108px; flex: none; border-left: 2px solid var(--line); display: flex; padding: 0 10px var(--gband, 5px); background: var(--panel); } /* bottom inset matches .rail so the console shares one baseline */
+.addret { flex: none; width: var(--sw, 68px); align-self: stretch; margin: 6px 0; border: 1px dashed var(--ctrl-2); color: var(--dim); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; font-size: 12px; font-weight: 700; }
+.addret svg { width: 22px; height: 22px; }
+.addret:active { background: var(--strip); }
+.sheet .acts .bk.danger { background: var(--arm); color: var(--on-light); }
 .empty-lane { position: absolute; inset: 0; display: grid; place-items: center; color: var(--dim); font-size: 14px; text-align: center; padding: 24px; }
 
 /* strip geometry per width setting (Settings > Strip width); the main strip always keeps the wide layout with dB labels */
@@ -123,6 +127,7 @@ svg { display: block; }
 .sa .fold { background: var(--fb); color: var(--ft); }
 
 .strip { width: var(--sw); flex: none; display: flex; flex-direction: column; gap: 5px; padding-top: 6px; background: var(--strip); position: relative; }
+.strip.cur { background: var(--strip-sel); } /* the track selected in Live, lighter like Live's own mixer */
 .slotw { position: relative; height: calc(var(--slot-rows, 6) * 25px - 1px); flex: none; }
 .slots { display: flex; flex-direction: column; gap: 1px; padding: 0 var(--sp); height: 100%; overflow-y: auto; touch-action: pan-y; overscroll-behavior: contain; scrollbar-width: none; }
 .slots::-webkit-scrollbar { display: none; }
@@ -485,6 +490,14 @@ svg { display: block; }
 .sheet .err { margin: 0 12px 6px 16px; font-size: 12px; line-height: 1.4; color: var(--text); padding: 8px 10px; border: 1px solid var(--arm); }
 .sheet .note { margin: 0; padding: 4px 16px 14px; font-size: 12px; color: var(--dim); line-height: 1.4; }
 .opts { display: flex; flex-direction: column; gap: 2px; padding: 4px 12px 10px; }
+.lat { display: flex; flex-direction: column; gap: 2px; margin-bottom: 10px; }
+.lath { font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: var(--dim); padding: 4px 2px 6px; }
+.opt i.latv { width: 132px; height: auto; min-height: 44px; padding: 4px 6px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; font-variant-numeric: tabular-nums; }
+.latv em { font-style: normal; font-size: 15px; }
+.opt .latv small { font-size: 10px; color: var(--dim); font-weight: 600; text-align: center; }
+.latv.ok { box-shadow: inset 3px 0 0 var(--play); }
+.latv.so { box-shadow: inset 3px 0 0 var(--act); }
+.latv.slow { box-shadow: inset 3px 0 0 var(--arm); }
 .opt { display: flex; align-items: center; gap: 16px; text-align: left; padding: 10px 10px 10px 14px; background: var(--strip); min-height: 64px; }
 .opt span { flex: 1; display: grid; gap: 3px; }
 .opt b { font-size: 14px; }

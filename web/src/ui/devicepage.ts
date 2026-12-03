@@ -14,6 +14,7 @@ import type { Fz } from './strip.ts';
 import { openSheet, toast } from './panels.ts';
 import { familyOf, pageModel } from '../devices/profiles.ts';
 import { buildViz } from './viz.ts';
+import { deviceOn, onPress, toggleDevice } from '../press.ts';
 import { armed, writingParam } from './writing.ts';
 
 export interface PanelHooks {
@@ -62,10 +63,7 @@ export function buildDevicePanel(t: Track, hooks: PanelHooks): HTMLElement {
   const bar = el('div', 'dpbar');
   const pw = el('button', 'pw', IC.power);
   pw.setAttribute('aria-label', `Turn ${dev.name} on or off`);
-  pw.addEventListener('click', () => {
-    const cur = store.tracks[t.id]?.devices.find(x => x.id === dev.id);
-    if (cur) send({ t: 'devOn', id: dev.id, on: !cur.on });
-  });
+  onPress(pw, () => toggleDevice(dev.id));
   power = { did: dev.id, el: pw };
   const type = model?.type ?? '';
   const fam = page ? familyOf(page).label : '';
@@ -147,7 +145,7 @@ function ioColumn(io: { in?: DeviceParam; out?: DeviceParam; mix?: DeviceParam }
     if (!p) { fz.cap.hidden = true; continue; }
     const pname = p.name;
     ariaSlider(fz.zone, `${name}: ${pname}`, true);
-    attachDrag(fz.zone, { axis: 'y', len: () => fz.travel, centerEl: fz.trk, paramId: () => p.id, doubleTapDefault: true });
+    attachDrag(fz.zone, { axis: 'y', len: () => fz.travel, centerEl: fz.trk, capEl: fz.cap, paramId: () => p.id, doubleTapDefault: true });
     col.title = pname;
     const foot = el('div', 'iob');
     const pin = el('button', 'cpin', IC.pin) as HTMLButtonElement;
@@ -155,7 +153,7 @@ function ioColumn(io: { in?: DeviceParam; out?: DeviceParam; mix?: DeviceParam }
     pin.addEventListener('click', () => {
       const on = !pinned(p.id);
       send({ t: 'pin', id: p.id, on });
-      toast(on ? `Pinned ${devName}: ${pname}. It is in Automation and the Write set.` : `Unpinned ${devName}: ${pname}`);
+      toast(on ? `Pinned ${devName}: ${pname}. It is in the track’s Automation and the Automation layer.` : `Unpinned ${devName}: ${pname}`);
     });
     const re = el('button', 'cre', IC.reenable) as HTMLButtonElement;
     re.setAttribute('aria-label', `Re-enable automation of ${pname}`);
@@ -179,7 +177,7 @@ function corners(c: HTMLElement, p: DeviceParam, name: string, devName: string):
     e.stopPropagation();
     const on = !pinned(p.id);
     send({ t: 'pin', id: p.id, on });
-    toast(on ? `Pinned ${devName}: ${name}. It is in Automation and the Write set.` : `Unpinned ${devName}: ${name}`);
+    toast(on ? `Pinned ${devName}: ${name}. It is in the track’s Automation and the Automation layer.` : `Unpinned ${devName}: ${name}`);
   });
   const re = el('button', 'cre', IC.reenable);
   re.setAttribute('aria-label', `Re-enable automation of ${name}`);
@@ -297,7 +295,8 @@ export function drawDevicePanel(): void {
   }
   const t = store.tracks[panelTrack];
   if (t && power) {
-    const on = Boolean(t.devices.find(x => x.id === power?.did)?.on);
+    const d = t.devices.find(x => x.id === power?.did);
+    const on = Boolean(d) && deviceOn(power.did, d?.on);
     if (power.el.classList.contains('on') !== on) { power.el.classList.toggle('on', on); power.el.setAttribute('aria-pressed', String(on)); }
   }
   // a graph that trips over an odd value text must not stop the whole screen from drawing

@@ -7,7 +7,7 @@ class AbletonOSCHandler(Component):
     def __init__(self, manager):
         super().__init__()
 
-        self.logger = logging.getLogger("devicepages")
+        self.logger = logging.getLogger("mixingstation")
         self.manager = manager
         self.osc_server: OSCServer = self.manager.osc_server
         self.init_api()

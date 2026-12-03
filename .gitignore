@@ -1,6 +1,6 @@
 node_modules/
 dist/
-remote-script/DevicePages/logs/
+remote-script/Mixing_Station/logs/
 __pycache__/
 *.pyc
 .DS_Store
@@ -15,7 +15,7 @@ PRODUCT.md
 DESIGN.md
 .impeccable/
 docs/
-remote-script/DevicePages/.github/
+remote-script/Mixing_Station/.github/
 
 # Android build output
 android/.gradle/
