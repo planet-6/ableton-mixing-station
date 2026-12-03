@@ -1,13 +1,16 @@
 #!/bin/sh
-# Builds "Ableton Mixing Station.app" in the project folder: a small native app (scripts/app/MixingStation.swift) that
-# runs the bridge while it is open and shows the mixer in a window for a second screen. Needs Xcode or the Command
-# Line Tools (swiftc). Run it again after moving the project folder or changing the app's code.
+# Builds "Ableton Mixing Station.app" and installs it in /Applications: a small native app
+# (scripts/app/MixingStation.swift) that runs the bridge while it is open and shows the mixer in a window for a second
+# screen. Needs Xcode or the Command Line Tools (swiftc). Run it again after moving the project folder or changing the
+# app's code. A running copy is quit (its bridge stops) and opened again once the new one is in place.
 set -e
 cd "$(dirname "$0")/.."
 ROOT=$(pwd)
-APP="$ROOT/Ableton Mixing Station.app"
+NAME="Ableton Mixing Station.app"
+DEST="/Applications/$NAME"
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
+APP="$TMP/$NAME"   # built here, moved to /Applications at the end
 
 xcrun swiftc -O -o "$TMP/MixingStation" scripts/app/MixingStation.swift
 
@@ -21,7 +24,6 @@ if command -v rsvg-convert >/dev/null 2>&1; then
   iconutil -c icns "$TMP/icon.iconset" -o scripts/app/icon.icns
 fi
 
-rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$TMP/MixingStation" "$APP/Contents/MacOS/MixingStation"
 cp scripts/app/icon.icns "$APP/Contents/Resources/AppIcon.icns"
@@ -51,5 +53,20 @@ PLIST
 plutil -replace MSProjectRoot -string "$ROOT" "$PL"   # plutil escapes the path
 
 codesign --force -s - "$APP"
-touch "$APP"
-echo "Built $APP"
+
+running=
+if pgrep -xq MixingStation; then
+  running=1
+  osascript -e 'quit app "Ableton Mixing Station"'
+  i=0
+  while pgrep -xq MixingStation; do
+    i=$((i + 1))
+    if [ $i -gt 50 ]; then echo "The running app did not quit; the new one was not installed." >&2; exit 1; fi
+    sleep 0.1
+  done
+fi
+rm -rf "$DEST"
+mv "$APP" "$DEST"
+touch "$DEST"
+echo "Installed $DEST"
+if [ -n "$running" ]; then open "$DEST"; fi

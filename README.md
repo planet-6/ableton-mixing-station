@@ -109,8 +109,9 @@ Nothing else: the bridge has no npm dependencies and the web app has no build st
    scripts/make-app.sh
    ```
 
-   This compiles `scripts/app/MixingStation.swift` into **Ableton Mixing Station.app** in the project folder. Drag
-   it to the Dock. The app remembers where the project is, so run the script again if you move the folder.
+   This compiles `scripts/app/MixingStation.swift` into **Ableton Mixing Station.app** and installs it in
+   /Applications (a running copy is quit and opened again). Drag it to the Dock. The app remembers where the project
+   is, so run the script again if you move the folder.
    Each build is a new ad-hoc signature, so macOS may ask again for Accessibility (needed by Simplify).
 
 5. Prepare the tablet once: Settings > About tablet > Software information > tap **Build number** seven times, then
