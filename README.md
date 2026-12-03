@@ -66,7 +66,6 @@ bridge/src                  Node.js bridge: OSC to Live, WebSocket to the tablet
 web/                        Tablet app: TypeScript without a framework, served with types stripped (no build step)
 web/src/devices             Screen families, role dictionary, page layout and the curves drawn on the tablet
 scripts/                    Install, start and the Mac app (scripts/app)
-android/                    Optional APK: a minimal fullscreen WebView wrapper
 media/                      Screenshots for this README
 tools/mock-live.ts          A stand-in for Live with a small set, for UI work without Live (the screenshots use it)
 tools/phase0                Measurement scripts for Live's undo and timing
